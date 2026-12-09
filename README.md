@@ -35,13 +35,13 @@ B2B wholesale portals ($350–$800/month) fail because independent shop owners r
 | — | Running `SELECT ... FOR UPDATE` 24-hour soft inventory locks, partial-PO splits (`allocated_units` / `backorder_units`), and case-vs-unit ambiguity checks |
 | — | Checking live credit exposure (`qbo_open_ar + postgres_pending_drafts + current_order`), computing integer-cents tier pricing, and routing `BillEmail` strictly to `ap_billing_email` |
 
-## Walkthrough With Stage Screenshots
+## Walkthrough With Workflow Overviews
 
-### 1. Multi-Channel Ingestion, Meta HMAC & 90-Second Burst Debounce (`SW01`)
+### 1. AI Wholesale Order Extractor (`SW02`)
 
-![Gmail Poll, Meta Webhook Verification and 90s Debounce](assets/02-stage-intake-guardrail.png)
+![AI Wholesale Order Extractor Overview](assets/02-stage-intake-guardrail.png)
 
-Stockists rarely type an entire wholesale order in one WhatsApp message—they send three or four messages over 60 seconds. `SW01` verifies Meta's raw-body `X-Hub-Signature-256`, responds `200 OK`, drops delivery/read status events, and buffers inbound texts in `wa_debounce_buffer`. A 1-minute schedule flushes and coalesces completed bursts, then checks `stockist_allowlist` before spending a cent on Whisper or OpenAI.
+Upstream, `SW01` verifies Meta's raw-body `X-Hub-Signature-256`, coalesces 90-second WhatsApp message bursts in `wa_debounce_buffer`, and enforces `stockist_allowlist` before any AI call runs. `SW02` then strips billing and credit metadata from the payload and runs a `temp: 0` structured extractor (`25s` timeout, 2 retries, dedicated error output) to pull only raw product phrases, quantities, units, and delivery notes—routing empty or failed parses directly to manual keying.
 
 ### 2. Deterministic SKU, Transactional Stock Lock & Credit Engine (`SW03`)
 
@@ -51,7 +51,7 @@ Stockists rarely type an entire wholesale order in one WhatsApp message—they s
 
 ### 3. Signed Slack Callback, Atomic Lock & Backorder Sync (`SW04`)
 
-![Signed Slack Callback, Atomic Lock and Backorder Sync](assets/04-stage-hitl-approval.png)
+![Rep HITL, Draft Invoice and AP Routing Overview](assets/04-stage-hitl-approval.png)
 
 When a sales rep clicks Approve on a voice-note or partial-PO Slack card, `SW04` verifies the raw-body Slack HMAC signature, returns `200 OK` immediately, acquires an atomic Postgres decision lock, creates the QBO Draft Invoice (`AutoSend: false`, `BillEmail: ap_billing_email`), updates the backorder tracker in Google Sheets via `PUT values.update`, and marks the Slack card resolved.
 
