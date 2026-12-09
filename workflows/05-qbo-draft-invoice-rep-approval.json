@@ -1,5 +1,5 @@
 {
-  "name": "S3-SW04: Rep HITL, Draft Invoice & AP Routing",
+  "name": "QuickBooks Draft Invoice & Rep Approval",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S3-SW04: Rep HITL, Draft Invoice and AP Routing\n\n### How it works\n\nBuilt for unstructured email, PDF, and WhatsApp wholesale order intake, stock locking, and AP-routed QuickBooks draft invoicing. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Draft Invoice (AP Email) vs Rep HITL Hold: AUTO_DRAFT creates QBO Draft (AutoSend: false, BillEmail: AP). Voice/Partial/Exception holds post Block Kit card to Slack.\n2. Hourly 24h Reservation TTL Sweep: Releases uncommitted soft stock reservations after 24 hours. Prevents phantom stock lockups.\n3. Signed Slack Callback, Atomic Lock and Backorder Sync: Verifies raw-body HMAC and responds 200 OK immediately. Atomically locks approval, creates QBO Draft, syncs Sheets and updates Slack.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision stockist_allowlist, wa_debounce_buffer, order_intake_dedupe, inventory_stock, inventory_reservations, pending_rep_approvals, alert_cooldowns.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2, Slack API, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a clean repeat stockist email, an ambiguous unitless quantity matching case pack size, and a Whisper voice note that must halt for human review.\n\n### Customization\n\n- Adjust the 90-second WhatsApp burst window, 24-hour reservation TTL, or credit-limit threshold in the deterministic PostgreSQL queries and Code engine.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## QuickBooks Draft Invoice & Rep Approval\n\n### How it works\n\nHandles both clean auto-draft orders and rep-approved exceptions while enforcing AP billing separation. Clean orders create a QuickBooks Draft Invoice (`AutoSend: false`, `BillEmail` set strictly to `ap_billing_email`) and commit the soft stock reservation. Voice notes, partial POs, and credit holds save to `pending_rep_approvals` and post a Slack Block Kit card. Rep button clicks hit `POST /webhook/slack-order-actions`, verify the raw-body Slack HMAC signature, return `200 OK`, acquire an atomic PostgreSQL decision lock, create the QuickBooks Draft, update the Google Sheets backorder tracker, and mark the Slack card resolved. An hourly schedule releases expired 24-hour reservations.\n\n### Setup\n\n1. Attach QuickBooks, Slack, Slack signing secret, PostgreSQL, and Google Sheets credentials; replace `REPLACE_WITH_QBO_REALM_ID` and `REPLACE_WITH_SHEET_ID`.\n2. Copy this workflow ID into `Create Draft or Request Rep Approval` inside `02-wholesale-order-orchestrator.json`.\n3. Attach workflow `06` as Error Workflow in Settings.\n\n### Customization\n\nEdit the Slack approval card layout in `Post Rep Approval Card to Slack`, change the backorder sheet range in `Update Backorder Sheet`, or tune the expiry cadence in `Hourly Reservation Expiry Check`.",
         "width": 592,
-        "height": 1008
+        "height": 880
       }
     },
     {
@@ -315,7 +315,7 @@
     },
     {
       "id": "2d8256db-ab0a-4fb6-a427-7ff540f688a7",
-      "name": "POST Rep HITL Card to Slack",
+      "name": "Post Rep Approval Card to Slack",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
@@ -477,7 +477,7 @@
     },
     {
       "id": "6bcc5bfa-f261-48c6-bf25-7f5b14afefc8",
-      "name": "Sync Backorder Log PUT",
+      "name": "Update Backorder Sheet",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
@@ -486,7 +486,7 @@
       ],
       "parameters": {
         "method": "PUT",
-        "url": "https://sheets.googleapis.com/v4/spreadsheets/SANDBOX_WHOLESALE_SHEET/values/Backorders!A2:F2?valueInputOption=USER_ENTERED",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/REPLACE_WITH_WHOLESALE_SHEET/values/Backorders!A2:F2?valueInputOption=USER_ENTERED",
         "authentication": "none",
         "sendBody": true,
         "contentType": "json",
@@ -540,7 +540,7 @@
     },
     {
       "id": "ea82c972-4195-4f3f-a5f1-defa0aa3f2ae",
-      "name": "Expire 24h Reservations 1h",
+      "name": "Hourly Reservation Expiry Check",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.4,
       "position": [
@@ -645,7 +645,7 @@
       "main": [
         [
           {
-            "node": "POST Rep HITL Card to Slack",
+            "node": "Post Rep Approval Card to Slack",
             "type": "main",
             "index": 0
           }
@@ -718,14 +718,14 @@
       "main": [
         [
           {
-            "node": "Sync Backorder Log PUT",
+            "node": "Update Backorder Sheet",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Sync Backorder Log PUT": {
+    "Update Backorder Sheet": {
       "main": [
         [
           {
@@ -736,7 +736,7 @@
         ]
       ]
     },
-    "Expire 24h Reservations 1h": {
+    "Hourly Reservation Expiry Check": {
       "main": [
         [
           {
@@ -750,8 +750,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_HANDLER_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false

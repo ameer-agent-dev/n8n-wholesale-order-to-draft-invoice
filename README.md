@@ -1,80 +1,68 @@
-# Unstructured Email & WhatsApp Wholesale Order-to-Draft-Invoice Pipeline (n8n + Postgres)
+# Wholesale Order-to-Draft-Invoice & Partial-PO Pipeline (n8n)
 
-Converts messy email, PDF, and WhatsApp wholesale orders into AP-routed QuickBooks Online draft invoices for a boutique wholesaler serving 60–100 stockists (10–18 orders/day). Combines a 90-second WhatsApp burst debounce, pre-LLM stockist allowlist, Whisper voice-note HITL hold, PostgreSQL `SELECT ... FOR UPDATE` 24-hour soft stock reservations, and Slack rep approval before finalizing any ambiguous or partial-PO draft.
+Unstructured email, PDF, and WhatsApp wholesale order processing built for a 60–100 stockist boutique wholesaler handling 10–18 orders/day. Connects Gmail, WhatsApp Business Cloud, OpenAI Whisper, QuickBooks Online, PostgreSQL, Slack, and Google Sheets to cut 12–18 hours/week of manual order re-keying while stopping overselling, case-vs-unit picking mistakes, and invoices emailed to store managers instead of Accounts Payable.
 
-## The Problem This Solves
+## Business Context
 
-A boutique wholesaler with 60 to 100 independent stockists receives 10 to 18 orders every day in every format imaginable: three rapid-fire WhatsApp texts from a shop floor, a 30-second voice note, a forwarded email thread, or an attached PDF purchase order. Re-keying those into QuickBooks or Xero burns 12 to 18 hours a week and causes four costly operational mistakes:
-- **Case-vs-unit picking errors:** A stockist writes `"send 12 oat granola"` on a SKU packed 12 per case. Shipping 12 cases instead of 12 units wrecks inventory and triggers return freight.
-- **Overselling fast-moving SKUs:** Two stockists order the last 20 units within the same hour before anyone creates an invoice.
-- **Invoices sent to the wrong inbox:** Shop managers place the order, but the accounts payable team pays the bill. Sending the invoice to the sender's email delays payment by weeks.
-- **Voice-note transcription mistakes:** Auto-booking a Whisper transcript without a human listening to the audio leads to misheard quantities and wrong SKUs.
+Independent retail stockists send orders however is fastest from the shop floor: four rapid-fire WhatsApp texts over a minute, a 30-second voice note from the stockroom, or a forwarded email with `"same as last month plus 12 oat granola"`. Re-keying those into QuickBooks burned hours every afternoon and caused three recurring failures: two reps allocating the same last 20 cases of inventory, `"12"` on a 12-pack SKU picked as 12 cases instead of 12 units, and QuickBooks emailing invoices to the shop buyer instead of `ap_billing_email`.
 
-B2B wholesale portals ($350–$800/month) fail because independent shop owners refuse to log into another portal when WhatsApp and email already work. This pipeline meets stockists where they already order while putting strict transactional guardrails between unstructured text and your ledger.
+## Pipeline Architecture
 
-## System Architecture
+![Wholesale Order Orchestrator](assets/01-order-orchestrator.png)
 
-![Wholesale Order Orchestrator Architecture Overview](assets/01-architecture-overview.png)
-
-| Workflow | Role | Trigger / Invocation |
+| Workflow File | Display Name | Purpose |
 |---|---|---|
-| `SW01` — `SW01-multi-channel-ingestion-90s-debounce-dedupe.json` | Polls Gmail (2m), handles Meta `GET` verification and raw-body `X-Hub-Signature-256` `POST` webhooks, drops WhatsApp status callbacks, coalesces 90-second WhatsApp bursts in Postgres, enforces the `stockist_allowlist` pre-LLM gate, transcribes voice notes / extracts PDFs, dedupes by SHA-256 `content_hash`, and invokes `MW00`. | Gmail Trigger (2m) + Webhook `GET/POST /webhook/whatsapp-cloud-orders` + 1m Schedule |
-| `MW00` — `MW00-wholesale-order-orchestrator.json` | Coordinates `SW02` extraction (routing empty/garbled messages to a `Needs-Manual-Keying` Gmail label + Slack alert), `SW03` SKU/stock/credit evaluation, `SW04` draft/HITL dispatch, and final Postgres status sync. | Sub-workflow (`SW01`) |
-| `SW02` — `SW02-ai-wholesale-order-extractor.json` | Strips AP billing emails and credit metadata before prompting, then extracts raw product phrases, quantities, units, and delivery notes (`temp: 0`, 25s timeout, 2 retries). | Sub-workflow (`MW00`) |
-| `SW03` — `SW03-deterministic-sku-transactional-stock-credit.json` | Queries live QuickBooks open AR, locks `inventory_stock` via `SELECT ... FOR UPDATE` with 24-hour soft reservations, resolves SKU aliases, flags case-vs-unit ambiguity and credit overages, allocates partial-PO quantities, and computes integer-cents tier pricing (delegating tax 100% to QBO customer tax codes). | Sub-workflow (`MW00`) |
-| `SW04` — `SW04-rep-hitl-draft-invoice-ap-routing.json` | Creates QBO Draft Invoices (`Status: DRAFT`, `AutoSend: false`, `BillEmail: ap_billing_email`, deterministic `DocNumber`) for clean `AUTO_DRAFT` orders, posts Slack Block Kit cards for `VOICE_HITL_HOLD` / `PARTIAL_PO_HOLD` / `EXCEPTION_HOLD`, verifies signed Slack callbacks, syncs backorders to Sheets (`PUT values.update`), and expires stale 24h reservations hourly. | Sub-workflow (`MW00`) + Webhook `POST /webhook/slack-order-actions` + Hourly Schedule |
-| `SW05` — `SW05-global-error-handler-stalled-order-heartbeat.json` | Captures errors with 60-minute SHA-256 cooldown and runs a `08:30 Mon–Fri` check for any order stuck in `AWAITING_REP > 4h`. | Error Trigger + Mon–Fri 08:30 Schedule |
+| `workflows/01-order-intake-email-whatsapp.json` | Order Intake: Email & WhatsApp Debounce | Polls Gmail (2m), verifies Meta webhooks, buffers 90s WhatsApp bursts, enforces `stockist_allowlist`, runs Whisper/PDF extraction, deduplicates via SHA-256 |
+| `workflows/02-wholesale-order-orchestrator.json` | Wholesale Order Orchestrator | Coordinates extraction (`03`), stock/credit allocation (`04`), and QBO draft / Slack approval (`05`), labeling failed parses `Needs-Manual-Keying` |
+| `workflows/03-order-line-extractor.json` | Wholesale Order Line Extractor | Strips billing/credit context and extracts raw product phrases, quantities, units, and delivery notes (`temp: 0`, 25s timeout, 2 retries) |
+| `workflows/04-sku-stock-credit-allocator.json` | SKU, Stock Reservation & Credit Allocator | Pulls live QuickBooks open AR, locks `inventory_stock` (`SELECT ... FOR UPDATE`), flags case-vs-unit ambiguity & partial POs, writes 24h soft reservations |
+| `workflows/05-qbo-draft-invoice-rep-approval.json` | QuickBooks Draft Invoice & Rep Approval | Creates `Status: DRAFT` (`AutoSend: false`, `BillEmail: ap_billing_email`) invoices, handles signed Slack rep approvals, updates backorder sheet, expires 24h holds hourly |
+| `workflows/06-ops-error-handler-stalled-orders.json` | Ops Error Handler & Stalled-Order Monitor | Enforces 60-min error cooldown and runs a weekday 8:30 AM check for rep approvals stalled >4 hours |
 
-## Where AI Stops & Deterministic Code Takes Over
+## Where AI Stops & Transactional Code Takes Over
 
-| AI / Whisper Responsibility (`SW01` Media & `SW02`) | Deterministic Code + PostgreSQL (`SW01`, `SW03`, `SW04`, `MW00`) |
+| OpenAI / Whisper Responsibilities | Deterministic JS & PostgreSQL Responsibilities |
 |---|---|
-| Transcribing WhatsApp audio via Whisper (always tagged for mandatory human review) | Enforcing `stockist_allowlist` before any Whisper or LLM call runs |
-| Extracting raw product phrases, quantities, unit words, and delivery notes from unstructured prose | Coalescing 90-second multi-message WhatsApp bursts and deduplicating via SHA-256 `content_hash` |
-| — | Unconditionally forcing **all** Whisper voice notes to `VOICE_HITL_HOLD` with audio + transcript links |
-| — | Running `SELECT ... FOR UPDATE` 24-hour soft inventory locks, partial-PO splits (`allocated_units` / `backorder_units`), and case-vs-unit ambiguity checks |
-| — | Checking live credit exposure (`qbo_open_ar + postgres_pending_drafts + current_order`), computing integer-cents tier pricing, and routing `BillEmail` strictly to `ap_billing_email` |
+| Transcribing WhatsApp voice notes (all voice notes unconditionally halt for Slack rep review with audio + transcript link) | Meta `X-Hub-Signature-256` verification, 90-second WhatsApp burst coalescing in `wa_debounce_buffer`, and pre-LLM `stockist_allowlist` gating |
+| Extracting raw product phrases, quantities, units, and delivery notes from stripped order text | Alias SKU matching, case-vs-unit ambiguity detection (e.g., unitless `"12"` on `case_pack_qty: 12`), and partial-PO allocation (`allocated_units` / `backorder_units`) |
+| — | Transactional `SELECT ... FOR UPDATE` 24-hour stock reservations, integer-cents tier pricing, and live credit check (`qbo_open_ar + pending_drafts + current_order`) |
+| — | Creating QuickBooks Drafts (`AutoSend: false`) addressed strictly to `ap_billing_email`; sales tax delegated 100% to QuickBooks customer tax codes |
 
-## Walkthrough With Workflow Overviews
+## Core Sub-Workflows
 
-### 1. AI Wholesale Order Extractor (`SW02`)
+### Wholesale Order Line Extractor (`03-order-line-extractor.json`)
 
-![AI Wholesale Order Extractor Overview](assets/02-stage-intake-guardrail.png)
+![Wholesale Order Line Extractor](assets/02-order-line-extractor.png)
 
-Upstream, `SW01` verifies Meta's raw-body `X-Hub-Signature-256`, coalesces 90-second WhatsApp message bursts in `wa_debounce_buffer`, and enforces `stockist_allowlist` before any AI call runs. `SW02` then strips billing and credit metadata from the payload and runs a `temp: 0` structured extractor (`25s` timeout, 2 retries, dedicated error output) to pull only raw product phrases, quantities, units, and delivery notes—routing empty or failed parses directly to manual keying.
+Before any LLM call runs, `01-order-intake-email-whatsapp.json` verifies Meta signatures, coalesces 90-second WhatsApp bursts, checks `stockist_allowlist`, and deduplicates by SHA-256 content hash. Inside the extractor, billing and credit metadata are stripped so the model focuses purely on line-item parsing at temperature `0`, falling back to manual keying if zero lines are returned.
 
-### 2. Deterministic SKU, Transactional Stock Lock & Credit Engine (`SW03`)
+### SKU, Stock Reservation & Credit Allocator (`04-sku-stock-credit-allocator.json`)
 
-![Deterministic SKU, Transactional Stock and Credit Engine](assets/03-stage-deterministic-engine.png)
+![SKU, Stock Reservation and Credit Allocator](assets/03-stock-credit-allocator.png)
 
-`SW03` fetches live open AR from QuickBooks, locks `inventory_stock` rows inside PostgreSQL (`SELECT ... FOR UPDATE`), and writes 24-hour soft reservations so concurrent orders cannot oversell the same SKU. Any unitless quantity that matches `case_pack_qty` (such as `"12"` on a 12-pack case), any short-stock partial PO, or any credit-limit breach immediately routes to rep HITL instead of creating an unchecked draft.
+Pulls live open AR directly from QuickBooks Online, acquires row-level locks on `inventory_stock` inside PostgreSQL, and writes 24-hour soft reservations to `inventory_reservations` so concurrent orders cannot oversell the same SKU. Any ambiguous unit count, short-stock partial PO, voice note, or credit-limit breach routes straight to Slack rep review.
 
-### 3. Signed Slack Callback, Atomic Lock & Backorder Sync (`SW04`)
+### QuickBooks Draft Invoice & Rep Approval (`05-qbo-draft-invoice-rep-approval.json`)
 
-![Rep HITL, Draft Invoice and AP Routing Overview](assets/04-stage-hitl-approval.png)
+![QuickBooks Draft Invoice and Rep Approval](assets/04-draft-invoice-rep-approval.png)
 
-When a sales rep clicks Approve on a voice-note or partial-PO Slack card, `SW04` verifies the raw-body Slack HMAC signature, returns `200 OK` immediately, acquires an atomic Postgres decision lock, creates the QBO Draft Invoice (`AutoSend: false`, `BillEmail: ap_billing_email`), updates the backorder tracker in Google Sheets via `PUT values.update`, and marks the Slack card resolved.
+Clean repeat orders create a QuickBooks Draft Invoice automatically with `BillEmail` locked to `ap_billing_email`. Held orders post a Slack Block Kit card; rep button clicks pass raw-body Slack HMAC verification, acquire an atomic PostgreSQL decision lock, create the QuickBooks Draft, update the Google Sheets backorder tracker, and mark the card resolved. An hourly schedule releases expired 24-hour reservations automatically.
 
-## Setup & Safe Testing (Mock Data First)
+## Rollout Guide
 
 1. **Apply the PostgreSQL schema:**
    ```bash
    psql "$DATABASE_URL" -f sql/schema.sql
    ```
    Creates `stockist_allowlist`, `wa_debounce_buffer`, `order_intake_dedupe`, `inventory_stock`, `inventory_reservations`, `pending_rep_approvals`, and `alert_cooldowns`.
-2. **Import sub-workflows first, then `MW00`:**
-   Import `workflows/SW01-*.json` through `workflows/SW05-*.json`, record their n8n workflow IDs, then import `workflows/MW00-*.json`. Note that `SW01` invokes `MW00`, so update `SW01`'s `Invoke Order Orchestrator (MW00)` node with `MW00`'s real ID as well.
-3. **Wire workflow IDs and Error Workflow:**
-   Replace all `REPLACE_WITH_S3_*_WORKFLOW_ID` placeholders across `SW01` and `MW00`, and attach `S3-SW05` as the Error Workflow for `MW00` and `SW01`–`SW04`.
-4. **Bind credentials:**
-   Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2 (sandbox company first), Slack API, OpenAI API, and SMTP credentials. Leave `MW00` and `SW01`–`SW04` **inactive**.
-5. **Run safe mock-data dry runs:**
-   - **Clean email repeat order:** `"2 cases oat granola"` from an allowlisted stockist -> routes to `AUTO_DRAFT` with `ap_billing_email` separated from the sender's email.
-   - **Adversarial ambiguous unit + short stock:** `"12"` on a `case_pack_qty: 12` SKU with insufficient stock -> forces `EXCEPTION_HOLD` / `PARTIAL_PO_HOLD`.
-   - **Whisper voice note:** Any `media_type: "voice_note"` -> unconditionally routes to `VOICE_HITL_HOLD`.
+2. **Import order:**
+   Import `03`, `04`, `05`, and `06` first, wire their IDs into `02-wholesale-order-orchestrator.json`, then wire `02`'s ID into `01-order-intake-email-whatsapp.json`. Assign `06-ops-error-handler-stalled-orders.json` as Error Workflow on `01`–`05`.
+3. **Bind credentials & placeholders:**
+   Replace `REPLACE_WITH_QBO_REALM_ID`, `REPLACE_WITH_SHEET_ID`, and ops alert emails, then bind Gmail, Meta WhatsApp, OpenAI, QuickBooks, Slack, Google Sheets, SMTP, and PostgreSQL credentials.
+4. **Dry-run before go-live:**
+   Test with pinned sample payloads (a clean repeat email order, an ambiguous unitless `"12"` short-stock order, and a Whisper voice note) while keeping production triggers inactive.
 
-## Notes
+## Engineering Notes
 
-- Built for n8n (`executionOrder: "v1"`) and PostgreSQL 14+.
-- Tax calculation is intentionally delegated 100% to QuickBooks/Xero customer tax codes; no hardcoded sales-tax math runs in JavaScript.
-- MIT License.
+- Sales tax is delegated entirely to QuickBooks customer tax codes—no hardcoded tax percentages live in n8n.
+- Exported JSONs contain zero credentials, instance IDs, or webhook IDs.

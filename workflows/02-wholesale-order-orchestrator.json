@@ -1,5 +1,5 @@
 {
-  "name": "S3-MW00: Wholesale Order Orchestrator",
+  "name": "Wholesale Order Orchestrator",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S3-MW00: Wholesale Order Orchestrator\n\n### How it works\n\nBuilt for unstructured email, PDF, and WhatsApp wholesale order intake, stock locking, and AP-routed QuickBooks draft invoicing. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. AI Order Extraction (SW02): Invoked by SW01 after allowlist, 90s debounce and content_hash dedupe. Strips billing/credit metadata prior to LLM extraction.\n2. Deterministic SKU, Stock and Credit Gate (SW03): Locks stock (SELECT FOR UPDATE), checks credit + ambiguity. Routes clean orders vs Voice/Partial-PO/Exception holds.\n3. Draft Invoice (AP Routing) and Audit Sync (SW04): Creates QBO Draft Invoice (AutoSend: false, BillEmail: AP) or Slack HITL. Records final intake status in Postgres.\n4. Manual-Keying Exception Fallback: Labels email Needs-Manual-Keying and alerts sales rep on Slack. Zero silent order drops on empty/garbled messages.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision stockist_allowlist, wa_debounce_buffer, order_intake_dedupe, inventory_stock, inventory_reservations, pending_rep_approvals, alert_cooldowns.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2, Slack API, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a clean repeat stockist email, an ambiguous unitless quantity matching case pack size, and a Whisper voice note that must halt for human review.\n\n### Customization\n\n- Adjust the 90-second WhatsApp burst window, 24-hour reservation TTL, or credit-limit threshold in the deterministic PostgreSQL queries and Code engine.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## Wholesale Order Orchestrator\n\n### How it works\n\nCoordinates every verified, deduplicated stockist order handed off from the email and WhatsApp intake workflow. First, it invokes `03-order-line-extractor.json` to parse raw product phrases, quantities, units, and delivery notes. If extraction fails or returns zero line items, the workflow applies the `Needs-Manual-Keying` Gmail label and notifies the sales rep immediately. Successful parses flow into `04-sku-stock-credit-allocator.json` for transactional stock reservation and credit checks, then into `05-qbo-draft-invoice-rep-approval.json` for either automatic QuickBooks draft invoice creation or Slack rep approval, finishing with a final status write to PostgreSQL.\n\n### Setup\n\n1. Import workflows `03`, `04`, `05`, and `06` first so their real n8n workflow IDs are available.\n2. Bind those IDs in `Extract Order Lines`, `Check SKU Stock and Credit`, and `Create Draft or Request Rep Approval`, and attach workflow `06` as Error Workflow.\n3. Attach Gmail, Slack, and PostgreSQL credentials, then copy this workflow ID into `01-order-intake-email-whatsapp.json`.\n\n### Customization\n\nEdit the manual-keying Gmail label ID in `Label Needs-Manual-Keying`, customize the rep escalation text in `Alert Rep Manual Keying`, or adjust risk routing branches in `Route Order Risk Gate`.",
         "width": 592,
-        "height": 1088
+        "height": 864
       }
     },
     {
@@ -27,7 +27,7 @@
         0
       ],
       "parameters": {
-        "content": "## 1. AI Order Extraction (SW02)\n\nInvoked by SW01 after allowlist, 90s debounce and content_hash dedupe. Strips billing/credit metadata prior to LLM extraction.",
+        "content": "## 1. AI Order Extraction\n\nInvoked by intake workflow after allowlist, 90s debounce, and content_hash dedupe. Strips billing and credit metadata prior to LLM extraction.",
         "width": 736,
         "height": 384,
         "color": 7
@@ -43,7 +43,7 @@
         0
       ],
       "parameters": {
-        "content": "## 2. Deterministic SKU, Stock and Credit Gate (SW03)\n\nLocks stock (SELECT FOR UPDATE), checks credit + ambiguity. Routes clean orders vs Voice/Partial-PO/Exception holds.",
+        "content": "## 2. Deterministic SKU, Stock and Credit Gate\n\nLocks stock (SELECT FOR UPDATE), checks credit + ambiguity. Routes clean orders vs Voice/Partial-PO/Exception holds.",
         "width": 480,
         "height": 384,
         "color": 7
@@ -59,7 +59,7 @@
         0
       ],
       "parameters": {
-        "content": "## 3. Draft Invoice (AP Routing) and Audit Sync (SW04)\n\nCreates QBO Draft Invoice (AutoSend: false, BillEmail: AP) or Slack HITL. Records final intake status in Postgres.",
+        "content": "## 3. Draft Invoice (AP Routing) and Audit Sync\n\nCreates QBO Draft Invoice (AutoSend: false, BillEmail: AP) or Slack HITL. Records final intake status in Postgres.",
         "width": 480,
         "height": 384,
         "color": 7
@@ -83,7 +83,7 @@
     },
     {
       "id": "a9c1793f-de80-525f-8c7b-601f0f2d2869",
-      "name": "Critical Guardrail Note",
+      "name": "Critical Guardrail",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
@@ -91,9 +91,9 @@
         -208
       ],
       "parameters": {
-        "content": "### Critical Guardrail\n\nKeep `Verify SKU Stock and Credit SW03` active and verified before enabling production triggers so unverified payloads or duplicate mutations never execute.",
-        "width": 400,
-        "height": 144,
+        "content": "## Critical Guardrail\n\nNever bypass `Route Order Risk Gate` for voice notes or ambiguous case-pack quantities—every high-risk order must pause for Slack rep approval.",
+        "width": 432,
+        "height": 160,
         "color": 3
       }
     },
@@ -144,7 +144,7 @@
     },
     {
       "id": "9ec40ba1-2255-4b6c-a854-86fb1ec3995f",
-      "name": "Extract Order Lines SW02",
+      "name": "Extract Order Lines",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -156,7 +156,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S3_SW02_WORKFLOW_ID"
+          "value": "REPLACE_WITH_ORDER_EXTRACTOR_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -262,7 +262,7 @@
     },
     {
       "id": "a33e02de-6082-4d77-87f9-6bcbed10484c",
-      "name": "Verify SKU Stock and Credit SW03",
+      "name": "Check SKU Stock and Credit",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -274,7 +274,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S3_SW03_WORKFLOW_ID"
+          "value": "REPLACE_WITH_STOCK_ALLOCATOR_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -418,7 +418,7 @@
     },
     {
       "id": "0f0d4d3d-3e28-4b00-914f-e3b7966f16b2",
-      "name": "Run Draft and Rep HITL SW04",
+      "name": "Create Draft or Request Rep Approval",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -430,7 +430,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S3_SW04_WORKFLOW_ID"
+          "value": "REPLACE_WITH_DRAFT_INVOICE_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -565,7 +565,7 @@
         "operation": "executeQuery",
         "query": "UPDATE order_intake_dedupe SET status = $2, updated_at = NOW() WHERE intake_id = $1 RETURNING intake_id, status;",
         "options": {
-          "queryReplacement": "={{ [$('Receive Verified Wholesale Order').item.json.intake_id, $('Verify SKU Stock and Credit SW03').item.json.route_status || 'PROCESSED'] }}"
+          "queryReplacement": "={{ [$('Receive Verified Wholesale Order').item.json.intake_id, $('Check SKU Stock and Credit').item.json.route_status || 'PROCESSED'] }}"
         }
       },
       "retryOnFail": true,
@@ -585,7 +585,7 @@
         "resource": "message",
         "operation": "addLabels",
         "authentication": "oAuth2",
-        "messageId": "={{ $('Receive Verified Wholesale Order').item.json.gmail_message_id || 'SANDBOX_MSG_ID' }}",
+        "messageId": "={{ $('Receive Verified Wholesale Order').item.json.gmail_message_id || 'REPLACE_WITH_MSG_ID' }}",
         "labelIds": [
           "Needs-Manual-Keying"
         ]
@@ -626,14 +626,14 @@
       "main": [
         [
           {
-            "node": "Extract Order Lines SW02",
+            "node": "Extract Order Lines",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Extract Order Lines SW02": {
+    "Extract Order Lines": {
       "main": [
         [
           {
@@ -648,7 +648,7 @@
       "main": [
         [
           {
-            "node": "Verify SKU Stock and Credit SW03",
+            "node": "Check SKU Stock and Credit",
             "type": "main",
             "index": 0
           }
@@ -662,7 +662,7 @@
         ]
       ]
     },
-    "Verify SKU Stock and Credit SW03": {
+    "Check SKU Stock and Credit": {
       "main": [
         [
           {
@@ -677,28 +677,28 @@
       "main": [
         [
           {
-            "node": "Run Draft and Rep HITL SW04",
+            "node": "Create Draft or Request Rep Approval",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Run Draft and Rep HITL SW04",
+            "node": "Create Draft or Request Rep Approval",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Run Draft and Rep HITL SW04",
+            "node": "Create Draft or Request Rep Approval",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Run Draft and Rep HITL SW04": {
+    "Create Draft or Request Rep Approval": {
       "main": [
         [
           {
@@ -723,8 +723,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_HANDLER_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false

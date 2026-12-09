@@ -1,5 +1,5 @@
 {
-  "name": "S3-SW05: Global Error Handler & Stalled-Order Heartbeat",
+  "name": "Ops Error Handler & Stalled-Order Monitor",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S3-SW05: Global Error Handler and Stalled-Order Heartbeat\n\n### How it works\n\nBuilt for unstructured email, PDF, and WhatsApp wholesale order intake, stock locking, and AP-routed QuickBooks draft invoicing. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Error Capture and 08:30 Stalled-Order Check: Catches Suite 3 failures and checks AWAITING_REP > 4h Mon-Fri. Scrubs PII and hashes deterministic SHA-256 fingerprint.\n2. 60-Min Cooldown and Dual-Channel Escalation: Silent when healthy or within 60-minute cooldown. Posts Slack webhook with automatic Mailpit SMTP fallback.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision stockist_allowlist, wa_debounce_buffer, order_intake_dedupe, inventory_stock, inventory_reservations, pending_rep_approvals, alert_cooldowns.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2, Slack API, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a clean repeat stockist email, an ambiguous unitless quantity matching case pack size, and a Whisper voice note that must halt for human review.\n\n### Customization\n\n- Adjust the 90-second WhatsApp burst window, 24-hour reservation TTL, or credit-limit threshold in the deterministic PostgreSQL queries and Code engine.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## Ops Error Handler & Stalled-Order Monitor\n\n### How it works\n\nCaptures unhandled exceptions across the wholesale order pipeline and runs a weekday 8:30 AM check for rep approvals stalled longer than four hours. Every error passes through `Scrub PII and Normalize Event` to strip stockist emails and account numbers, hashes an alert fingerprint, and checks `alert_cooldowns` in PostgreSQL to enforce a 60-minute cooldown per unique issue. Healthy weekday checks exit quietly; actionable failures or stalled-order warnings post to the Slack operations webhook with automatic SMTP email fallback if Slack is unavailable.\n\n### Setup\n\n1. Attach PostgreSQL, Slack webhook URL, and SMTP fallback credentials; replace `alerts@yourcompany.com` and `ops@yourcompany.com`.\n2. Publish this workflow and assign it as the Error Workflow in Settings for workflows `01` through `05`.\n3. Confirm `alert_cooldowns` and `pending_rep_approvals` exist in PostgreSQL.\n\n### Customization\n\nChange the four-hour stalled-approval threshold or 60-minute alert cooldown inside `Check Cooldown and Stalled Approvals`, or shift the morning check time in `Weekday 0830 Stalled-Order Check`.",
         "width": 592,
-        "height": 992
+        "height": 832
       }
     },
     {
@@ -27,7 +27,7 @@
         0
       ],
       "parameters": {
-        "content": "## 1. Error Capture and 08:30 Stalled-Order Check\n\nCatches Suite 3 failures and checks AWAITING_REP > 4h Mon-Fri. Scrubs PII and hashes deterministic SHA-256 fingerprint.",
+        "content": "## 1. Error Capture and 08:30 Stalled-Order Check\n\nCatches pipeline failures and checks AWAITING_REP > 4h Mon-Fri. Scrubs PII and hashes deterministic SHA-256 fingerprint.",
         "width": 736,
         "height": 608,
         "color": 7
@@ -43,7 +43,7 @@
         0
       ],
       "parameters": {
-        "content": "## 2. 60-Min Cooldown and Dual-Channel Escalation\n\nSilent when healthy or within 60-minute cooldown. Posts Slack webhook with automatic Mailpit SMTP fallback.",
+        "content": "## 2. 60-Min Cooldown and Dual-Channel Escalation\n\nSilent when healthy or within 60-minute cooldown. Posts Slack webhook with automatic SMTP email fallback fallback.",
         "width": 992,
         "height": 608,
         "color": 7
@@ -51,7 +51,7 @@
     },
     {
       "id": "e3b4243f-3033-469d-9462-345e6fd7e54b",
-      "name": "Catch Suite 3 Failure",
+      "name": "Catch Workflow Error",
       "type": "n8n-nodes-base.errorTrigger",
       "typeVersion": 1,
       "position": [
@@ -72,13 +72,13 @@
       "parameters": {
         "mode": "runOnceForAllItems",
         "language": "javaScript",
-        "jsCode": "const item = $input.first()?.json || {};\nconst scrub = (s) => String(s || '')\n  .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')\n  .replace(/\\+?\\d[\\d\\s()-]{7,}\\d/g, '[REDACTED_PHONE]')\n  .replace(/(sk-|xox[b]-|Bearer\\s+)[A-Za-z0-9._-]+/gi, '[REDACTED_SECRET]');\nconst isError = Boolean(item.execution || item.workflow);\nconst wfName = item.workflow?.name || 'S3-Heartbeat';\nconst errObj = item.execution?.error || item.trigger?.error || {};\nconst errMsg = scrub(errObj.message || (isError ? 'Unhandled Suite 3 error' : 'Weekday 08:30 stalled-order sweep'));\nconst nodeName = errObj.node?.name || (isError ? 'UnknownNode' : 'StalledOrderCheck');\nreturn [{ json: { event_type: isError ? 'error' : 'stalled_check', workflow_name: wfName, node_name: nodeName, error_message: errMsg, fingerprint_seed: wfName + '|' + nodeName + '|' + errMsg.slice(0, 120) } }];"
+        "jsCode": "const item = $input.first()?.json || {};\nconst scrub = (s) => String(s || '')\n  .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')\n  .replace(/\\+?\\d[\\d\\s()-]{7,}\\d/g, '[REDACTED_PHONE]')\n  .replace(/(sk-|xox[b]-|Bearer\\s+)[A-Za-z0-9._-]+/gi, '[REDACTED_SECRET]');\nconst isError = Boolean(item.execution || item.workflow);\nconst wfName = item.workflow?.name || 'Wholesale-Order-Monitor';\nconst errObj = item.execution?.error || item.trigger?.error || {};\nconst errMsg = scrub(errObj.message || (isError ? 'Unhandled wholesale order pipeline error' : 'Weekday 08:30 stalled-order sweep'));\nconst nodeName = errObj.node?.name || (isError ? 'UnknownNode' : 'StalledOrderCheck');\nreturn [{ json: { event_type: isError ? 'error' : 'stalled_check', workflow_name: wfName, node_name: nodeName, error_message: errMsg, fingerprint_seed: wfName + '|' + nodeName + '|' + errMsg.slice(0, 120) } }];"
       },
-      "notes": "Why Code: Normalizes Error Trigger (execution.error vs trigger.error) and weekday 08:30 stalled-order check, scrubbing emails/phones/tokens before fingerprinting."
+      "notes": "Normalizes Error Trigger (execution.error vs trigger.error) and weekday 08:30 stalled-order check, scrubbing emails/phones/tokens before fingerprinting."
     },
     {
       "id": "661d2e23-bc44-4a81-ab3a-3beea1c084ed",
-      "name": "Check Stalled Orders 08 30",
+      "name": "Weekday 0830 Stalled-Order Check",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.4,
       "position": [
@@ -115,7 +115,7 @@
     },
     {
       "id": "8581a98f-fc5c-408d-8127-f1c39f9c70e9",
-      "name": "Check 60m Cooldown and Stalled Over 4h",
+      "name": "Check Cooldown and Stalled Approvals",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
@@ -135,7 +135,7 @@
     },
     {
       "id": "4c9f3733-04e0-4ff4-a5c6-7c5363b52747",
-      "name": "Alert Required Silent Healthy",
+      "name": "Check If Alert Required",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
@@ -182,7 +182,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ text: '[S3 Ops Alert] ' + $('Scrub PII and Normalize Event').item.json.workflow_name + ' :: ' + $('Scrub PII and Normalize Event').item.json.error_message + ' (stalled >4h: ' + $json.stalled_count + ')' }) }}",
+        "jsonBody": "={{ JSON.stringify({ text: '[Wholesale Ops Alert] ' + $('Scrub PII and Normalize Event').item.json.workflow_name + ' :: ' + $('Scrub PII and Normalize Event').item.json.error_message + ' (stalled >4h: ' + $json.stalled_count + ')' }) }}",
         "options": {
           "timeout": 10000
         }
@@ -202,16 +202,16 @@
         416
       ],
       "parameters": {
-        "fromEmail": "alerts@wholesale-sandbox.local",
-        "toEmail": "ops@wholesale-sandbox.local",
-        "subject": "=[S3 Fallback Alert] {{ $('Scrub PII and Normalize Event').item.json.workflow_name }}",
+        "fromEmail": "alerts@yourcompany.com",
+        "toEmail": "ops@yourcompany.com",
+        "subject": "=[Wholesale Ops Fallback Alert] {{ $('Scrub PII and Normalize Event').item.json.workflow_name }}",
         "emailFormat": "text",
-        "text": "=Slack alert failed. Workflow: {{ $('Scrub PII and Normalize Event').item.json.workflow_name }}\nError: {{ $('Scrub PII and Normalize Event').item.json.error_message }}\nStalled >4h: {{ $('Check 60m Cooldown and Stalled Over 4h').item.json.stalled_count }}"
+        "text": "=Slack alert failed. Workflow: {{ $('Scrub PII and Normalize Event').item.json.workflow_name }}\nError: {{ $('Scrub PII and Normalize Event').item.json.error_message }}\nStalled >4h: {{ $('Check Cooldown and Stalled Approvals').item.json.stalled_count }}"
       }
     },
     {
       "id": "a862355c-df30-5983-b167-fb465271a0db",
-      "name": "Complete Delivery Step",
+      "name": "End Alert Flow",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
@@ -222,7 +222,7 @@
     }
   ],
   "connections": {
-    "Catch Suite 3 Failure": {
+    "Catch Workflow Error": {
       "main": [
         [
           {
@@ -244,7 +244,7 @@
         ]
       ]
     },
-    "Check Stalled Orders 08 30": {
+    "Weekday 0830 Stalled-Order Check": {
       "main": [
         [
           {
@@ -259,25 +259,25 @@
       "main": [
         [
           {
-            "node": "Check 60m Cooldown and Stalled Over 4h",
+            "node": "Check Cooldown and Stalled Approvals",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Check 60m Cooldown and Stalled Over 4h": {
+    "Check Cooldown and Stalled Approvals": {
       "main": [
         [
           {
-            "node": "Alert Required Silent Healthy",
+            "node": "Check If Alert Required",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Alert Required Silent Healthy": {
+    "Check If Alert Required": {
       "main": [
         [
           {
@@ -292,7 +292,7 @@
       "main": [
         [
           {
-            "node": "Complete Delivery Step",
+            "node": "End Alert Flow",
             "type": "main",
             "index": 0
           }
@@ -308,8 +308,7 @@
     }
   },
   "settings": {
-    "executionOrder": "v1",
-    "availableInMCP": true
+    "executionOrder": "v1"
   },
   "meta": {
     "templateCredsSetupCompleted": false

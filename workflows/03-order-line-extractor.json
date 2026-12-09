@@ -1,5 +1,5 @@
 {
-  "name": "S3-SW02: AI Wholesale Order Extractor",
+  "name": "Wholesale Order Line Extractor",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S3-SW02: AI Wholesale Order Extractor\n\n### How it works\n\nBuilt for unstructured email, PDF, and WhatsApp wholesale order intake, stock locking, and AP-routed QuickBooks draft invoicing. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Metadata Isolation and AI Extraction (AI Boundary): Strips AP billing emails and credit limits before prompt. Temp 0, 25s timeout, 2 retries; never guesses case vs unit.\n2. Non-Empty Validation and Manual Fallback: Verifies line_items.length > 0. Routes empty/errored extractions cleanly to Needs-Manual-Keying.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision stockist_allowlist, wa_debounce_buffer, order_intake_dedupe, inventory_stock, inventory_reservations, pending_rep_approvals, alert_cooldowns.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2, Slack API, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a clean repeat stockist email, an ambiguous unitless quantity matching case pack size, and a Whisper voice note that must halt for human review.\n\n### Customization\n\n- Adjust the 90-second WhatsApp burst window, 24-hour reservation TTL, or credit-limit threshold in the deterministic PostgreSQL queries and Code engine.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## Wholesale Order Line Extractor\n\n### How it works\n\nIsolates AI parsing strictly to unstructured order text so language models never inspect customer credit limits, open AR, or pricing tiers. Upon receiving a normalized order payload, `Strip Billing and Credit Metadata` removes any financial context before `Extract Raw Order Lines` calls OpenAI at temperature `0` with a 25-second timeout, two retries, and a Structured Output Parser. If the model returns at least one structured line item, `Return Extracted Order Lines` hands the raw phrases, quantities, and requested units back to the orchestrator; empty outputs or API errors exit cleanly through `Return Manual Keying Fallback`.\n\n### Setup\n\n1. Attach your OpenAI API credential to `OpenAI Order Extractor`.\n2. Keep `onError: continueErrorOutput` enabled on `Extract Raw Order Lines` so timeouts never crash the parent orchestration run.\n3. Copy this workflow ID into `Extract Order Lines` inside `02-wholesale-order-orchestrator.json`.\n\n### Customization\n\nSwap the model in `OpenAI Order Extractor`, adjust the system prompt examples in `Extract Raw Order Lines` for new product lines or unit abbreviations, or extend the JSON schema in `Enforce Order Line Schema`.",
         "width": 592,
-        "height": 944
+        "height": 800
       }
     },
     {
@@ -161,7 +161,7 @@
           "messageValues": [
             {
               "type": "SystemMessagePromptTemplate",
-              "message": "Extract ONLY raw product phrases, numeric quantities, explicit unit words (leave unit_mentioned empty string \"\" if omitted\u2014NEVER guess case vs unit), and delivery notes. Never calculate prices, inventory, or tax."
+              "message": "Extract ONLY raw product phrases, numeric quantities, explicit unit words (leave unit_mentioned empty string \"\" if omitted—NEVER guess case vs unit), and delivery notes. Never calculate prices, inventory, or tax."
             }
           ]
         }
@@ -434,8 +434,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_HANDLER_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false

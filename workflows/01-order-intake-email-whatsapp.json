@@ -1,5 +1,5 @@
 {
-  "name": "S3-SW01: Multi-Channel Ingestion, 90s Debounce & Dedupe",
+  "name": "Order Intake: Email & WhatsApp Debounce",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S3-SW01: Multi-Channel Ingestion, 90s Debounce and Dedupe\n\n### How it works\n\nBuilt for unstructured email, PDF, and WhatsApp wholesale order intake, stock locking, and AP-routed QuickBooks draft invoicing. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Gmail Poll and Meta Webhook Verification / 90s Debounce: Handles Meta GET challenge, raw-body X-Hub-Signature-256 and 200 OK. Drops WhatsApp status events and coalesces 90s bursts in Postgres.\n2. Pre-LLM Allowlist, Whisper/PDF Media and Dedupe: Blocks unapproved senders before LLM/Whisper spend. Hashes content_hash (ON CONFLICT DO NOTHING) and invokes S3-MW00.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision stockist_allowlist, wa_debounce_buffer, order_intake_dedupe, inventory_stock, inventory_reservations, pending_rep_approvals, alert_cooldowns.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2, Slack API, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a clean repeat stockist email, an ambiguous unitless quantity matching case pack size, and a Whisper voice note that must halt for human review.\n\n### Customization\n\n- Adjust the 90-second WhatsApp burst window, 24-hour reservation TTL, or credit-limit threshold in the deterministic PostgreSQL queries and Code engine.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## Order Intake: Email & WhatsApp Debounce\n\n### How it works\n\nServes as the front-door multi-channel intake workflow for stockist orders arriving via Gmail (two-minute poll) and WhatsApp Business Cloud (`GET` verification challenge plus `POST` raw-body `X-Hub-Signature-256` webhook). WhatsApp delivery status events are dropped immediately, while bursty multi-message text orders buffer in `wa_debounce_buffer` and coalesce on a one-minute schedule after 90 seconds of quiet. Only allowlisted stockists proceed to Whisper audio transcription or PDF extraction. A deterministic JavaScript step scrubs billing numbers, computes a pure-JS SHA-256 content hash, deduplicates via `order_intake_dedupe`, and triggers `02-wholesale-order-orchestrator.json`.\n\n### Setup\n\n1. Apply `sql/schema.sql` to PostgreSQL and seed `stockist_allowlist` with approved customer emails and WhatsApp numbers.\n2. Attach Gmail, Meta WhatsApp HMAC secret, OpenAI Whisper, and PostgreSQL credentials.\n3. Paste the real ID of `02-wholesale-order-orchestrator.json` into `Run Wholesale Order Orchestrator` and attach workflow `06` as Error Workflow.\n\n### Customization\n\nAdjust the 90-second WhatsApp burst window in `Coalesce 90s WhatsApp Bursts`, change the Gmail polling cadence in `Poll Stockist Inbox 2m`, or extend allowed attachment MIME types in `Route by Media Type`.",
         "width": 592,
-        "height": 992
+        "height": 912
       }
     },
     {
@@ -43,7 +43,7 @@
         1136
       ],
       "parameters": {
-        "content": "## 2. Pre-LLM Allowlist, Whisper/PDF Media and Dedupe\n\nBlocks unapproved senders before LLM/Whisper spend. Hashes content_hash (ON CONFLICT DO NOTHING) and invokes S3-MW00.",
+        "content": "## 2. Pre-LLM Allowlist, Whisper/PDF Media and Dedupe\n\nBlocks unapproved senders before LLM/Whisper spend. Hashes content_hash (ON CONFLICT DO NOTHING) and invokes the wholesale order orchestrator.",
         "width": 1760,
         "height": 608,
         "color": 7
@@ -51,7 +51,7 @@
     },
     {
       "id": "a90423e2-aff0-4c88-9963-9b771be132ec",
-      "name": "Poll Stockist Emails 2m",
+      "name": "Poll Stockist Inbox 2m",
       "type": "n8n-nodes-base.gmailTrigger",
       "typeVersion": 1.4,
       "position": [
@@ -412,7 +412,7 @@
     },
     {
       "id": "ff0ad28d-3867-4827-9a77-ba7636ba6d5c",
-      "name": "Route Voice PDF Text",
+      "name": "Route by Media Type",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.5,
       "position": [
@@ -518,9 +518,9 @@
       "parameters": {
         "mode": "runOnceForAllItems",
         "language": "javaScript",
-        "jsCode": "function sha256Hex(ascii) {\n  function rightRotate(v, a) { return (v >>> a) | (v << (32 - a)); }\n  const maxWord = Math.pow(2, 32);\n  let result = '';\n  const words = [];\n  const bitLen = ascii.length * 8;\n  const hash = [];\n  const k = [];\n  let primeCounter = 0;\n  const isComposite = {};\n  for (let candidate = 2; primeCounter < 64; candidate++) {\n    if (!isComposite[candidate]) {\n      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;\n      hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;\n      k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;\n    }\n  }\n  ascii += '\\x80';\n  while (ascii.length % 64 - 56) ascii += '\\x00';\n  for (let i = 0; i < ascii.length; i++) {\n    const j = ascii.charCodeAt(i);\n    words[i >> 2] |= j << ((3 - i) % 4) * 8;\n  }\n  words[words.length] = (bitLen / maxWord) | 0;\n  words[words.length] = bitLen;\n  for (let j = 0; j < words.length;) {\n    const w = words.slice(j, j += 16);\n    const oldHash = hash.slice(0);\n    for (let i = 0; i < 64; i++) {\n      const w15 = w[i - 15], w2 = w[i - 2];\n      const a = hash[0], e = hash[4];\n      const temp1 = hash[7] + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i] + (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) | 0);\n      const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));\n      hash.unshift((temp1 + temp2) | 0);\n      hash[4] = (hash[4] + temp1) | 0;\n      hash.pop();\n    }\n    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;\n  }\n  for (let i = 0; i < 8; i++) {\n    for (let j = 3; j + 1; j--) {\n      const b = (hash[i] >> (j * 8)) & 255;\n      result += ((b < 16) ? '0' : '') + b.toString(16);\n    }\n  }\n  return result;\n}\nconst item = $input.first()?.json || {};\nconst allow = $('Check Stockist Allowlist Gate').first()?.json || {};\nconst textRaw = String(item.text || item.raw_text || '').replace(/\\b\\d{9,19}\\b/g, '[REDACTED_ACCT]').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]');\nconst senderKey = String(item.sender_key || allow.stockist_id || 'unknown');\nconst contentHash = crypto.createHash('sha256').update(senderKey + '|' + textRaw.trim().toLowerCase()).digest('hex');\nreturn [{\n  json: {\n    intake_id: 'ORD-' + contentHash.slice(0, 12).toUpperCase(),\n    stockist_id: allow.stockist_id || 'STK-01',\n    sender_key: senderKey,\n    channel: item.channel || 'gmail',\n    gmail_message_id: item.message_id || '',\n    is_voice_note: Boolean(item.is_voice_note),\n    transcript_url: item.is_voice_note ? ('https://drive.google.com/sandbox/audio/' + contentHash.slice(0, 10)) : '',\n    raw_order_text: textRaw,\n    content_hash: contentHash,\n  },\n}];"
+        "jsCode": "function sha256Hex(ascii) {\n  function rightRotate(v, a) { return (v >>> a) | (v << (32 - a)); }\n  const maxWord = Math.pow(2, 32);\n  let result = '';\n  const words = [];\n  const bitLen = ascii.length * 8;\n  const hash = [];\n  const k = [];\n  let primeCounter = 0;\n  const isComposite = {};\n  for (let candidate = 2; primeCounter < 64; candidate++) {\n    if (!isComposite[candidate]) {\n      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;\n      hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;\n      k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;\n    }\n  }\n  ascii += '\\x80';\n  while (ascii.length % 64 - 56) ascii += '\\x00';\n  for (let i = 0; i < ascii.length; i++) {\n    const j = ascii.charCodeAt(i);\n    words[i >> 2] |= j << ((3 - i) % 4) * 8;\n  }\n  words[words.length] = (bitLen / maxWord) | 0;\n  words[words.length] = bitLen;\n  for (let j = 0; j < words.length;) {\n    const w = words.slice(j, j += 16);\n    const oldHash = hash.slice(0);\n    for (let i = 0; i < 64; i++) {\n      const w15 = w[i - 15], w2 = w[i - 2];\n      const a = hash[0], e = hash[4];\n      const temp1 = hash[7] + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i] + (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) | 0);\n      const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));\n      hash.unshift((temp1 + temp2) | 0);\n      hash[4] = (hash[4] + temp1) | 0;\n      hash.pop();\n    }\n    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;\n  }\n  for (let i = 0; i < 8; i++) {\n    for (let j = 3; j + 1; j--) {\n      const b = (hash[i] >> (j * 8)) & 255;\n      result += ((b < 16) ? '0' : '') + b.toString(16);\n    }\n  }\n  return result;\n}\nconst item = $input.first()?.json || {};\nconst allow = $('Check Stockist Allowlist Gate').first()?.json || {};\nconst textRaw = String(item.text || item.raw_text || '').replace(/\\b\\d{9,19}\\b/g, '[REDACTED_ACCT]').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]');\nconst senderKey = String(item.sender_key || allow.stockist_id || 'unknown');\nconst contentHash = sha256Hex(senderKey + '|' + textRaw.trim().toLowerCase());\nreturn [{\n  json: {\n    intake_id: 'ORD-' + contentHash.slice(0, 12).toUpperCase(),\n    stockist_id: allow.stockist_id || 'STK-01',\n    sender_key: senderKey,\n    channel: item.channel || 'gmail',\n    gmail_message_id: item.message_id || '',\n    is_voice_note: Boolean(item.is_voice_note),\n    transcript_url: item.is_voice_note ? ('https://drive.google.com/file/d/' + contentHash.slice(0, 10)) : '',\n    raw_order_text: textRaw,\n    content_hash: contentHash,\n  },\n}];"
       },
-      "notes": "Why Code: Computes deterministic content_hash for order_intake_dedupe and strips billing PII before forwarding to S3-MW00."
+      "notes": "Computes deterministic content_hash for order_intake_dedupe and strips billing PII before forwarding to the wholesale order orchestrator."
     },
     {
       "id": "e89171ff-411e-4d58-babd-e8ea8a5f17ef",
@@ -540,7 +540,7 @@
     },
     {
       "id": "cf4f9f1a-be8b-41c2-9e80-b0deb353e8ed",
-      "name": "Dedupe Order on CONFLICT",
+      "name": "Insert Unique Order Intake",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
@@ -593,7 +593,7 @@
     },
     {
       "id": "e227c32e-117b-4d25-8e75-175ac9600963",
-      "name": "Invoke Order Orchestrator MW00",
+      "name": "Run Wholesale Order Orchestrator",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -605,7 +605,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S3_MW00_WORKFLOW_ID"
+          "value": "REPLACE_WITH_ORCHESTRATOR_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -689,7 +689,7 @@
     }
   ],
   "connections": {
-    "Poll Stockist Emails 2m": {
+    "Poll Stockist Inbox 2m": {
       "main": [
         [
           {
@@ -821,14 +821,14 @@
       "main": [
         [
           {
-            "node": "Route Voice PDF Text",
+            "node": "Route by Media Type",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Route Voice PDF Text": {
+    "Route by Media Type": {
       "main": [
         [
           {
@@ -868,7 +868,7 @@
       "main": [
         [
           {
-            "node": "Dedupe Order on CONFLICT",
+            "node": "Insert Unique Order Intake",
             "type": "main",
             "index": 0
           }
@@ -886,7 +886,7 @@
         ]
       ]
     },
-    "Dedupe Order on CONFLICT": {
+    "Insert Unique Order Intake": {
       "main": [
         [
           {
@@ -901,7 +901,7 @@
       "main": [
         [
           {
-            "node": "Invoke Order Orchestrator MW00",
+            "node": "Run Wholesale Order Orchestrator",
             "type": "main",
             "index": 0
           }
@@ -911,8 +911,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_HANDLER_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false

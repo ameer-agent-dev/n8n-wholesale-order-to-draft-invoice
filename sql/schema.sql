@@ -1,4 +1,4 @@
--- Suite 3: Unstructured Email/WhatsApp Wholesale Order-to-Draft-Invoice & Partial-PO Pipeline
+-- Unstructured Email/WhatsApp Wholesale Order-to-Draft-Invoice & Partial-PO Pipeline
 -- PostgreSQL DDL Schema (audit-hardened, transactional stock reservations, AP email separation)
 
 CREATE TABLE IF NOT EXISTS stockist_allowlist (
