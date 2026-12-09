@@ -3,13 +3,108 @@
   "active": false,
   "nodes": [
     {
+      "id": "57c623b6-2b9a-511d-8735-a61e9ca8ab1e",
+      "name": "Workflow Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -704,
+        0
+      ],
+      "parameters": {
+        "content": "## S3-MW00: Wholesale Order Orchestrator\n\n### How it works\n\nBuilt for unstructured email, PDF, and WhatsApp wholesale order intake, stock locking, and AP-routed QuickBooks draft invoicing. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. AI Order Extraction (SW02): Invoked by SW01 after allowlist, 90s debounce and content_hash dedupe. Strips billing/credit metadata prior to LLM extraction.\n2. Deterministic SKU, Stock and Credit Gate (SW03): Locks stock (SELECT FOR UPDATE), checks credit + ambiguity. Routes clean orders vs Voice/Partial-PO/Exception holds.\n3. Draft Invoice (AP Routing) and Audit Sync (SW04): Creates QBO Draft Invoice (AutoSend: false, BillEmail: AP) or Slack HITL. Records final intake status in Postgres.\n4. Manual-Keying Exception Fallback: Labels email Needs-Manual-Keying and alerts sales rep on Slack. Zero silent order drops on empty/garbled messages.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision stockist_allowlist, wa_debounce_buffer, order_intake_dedupe, inventory_stock, inventory_reservations, pending_rep_approvals, alert_cooldowns.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2, Slack API, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a clean repeat stockist email, an ambiguous unitless quantity matching case pack size, and a Whisper voice note that must halt for human review.\n\n### Customization\n\n- Adjust the 90-second WhatsApp burst window, 24-hour reservation TTL, or credit-limit threshold in the deterministic PostgreSQL queries and Code engine.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "width": 592,
+        "height": 1088
+      }
+    },
+    {
+      "id": "10d1faa4-f294-552c-b1fc-c37e42c05ec5",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "content": "## 1. AI Order Extraction (SW02)\n\nInvoked by SW01 after allowlist, 90s debounce and content_hash dedupe. Strips billing/credit metadata prior to LLM extraction.",
+        "width": 736,
+        "height": 384,
+        "color": 7
+      }
+    },
+    {
+      "id": "b35a46fa-2847-5270-8dd3-4cd381779eca",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        784,
+        0
+      ],
+      "parameters": {
+        "content": "## 2. Deterministic SKU, Stock and Credit Gate (SW03)\n\nLocks stock (SELECT FOR UPDATE), checks credit + ambiguity. Routes clean orders vs Voice/Partial-PO/Exception holds.",
+        "width": 480,
+        "height": 384,
+        "color": 7
+      }
+    },
+    {
+      "id": "2732a0f9-8864-5dcc-a533-b099ac3a6f08",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1312,
+        0
+      ],
+      "parameters": {
+        "content": "## 3. Draft Invoice (AP Routing) and Audit Sync (SW04)\n\nCreates QBO Draft Invoice (AutoSend: false, BillEmail: AP) or Slack HITL. Records final intake status in Postgres.",
+        "width": 480,
+        "height": 384,
+        "color": 7
+      }
+    },
+    {
+      "id": "cfd07d1e-31e4-5d0b-aacd-c2b0f90121be",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        464
+      ],
+      "parameters": {
+        "content": "## 4. Manual-Keying Exception Fallback\n\nLabels email Needs-Manual-Keying and alerts sales rep on Slack. Zero silent order drops on empty/garbled messages.",
+        "width": 480,
+        "height": 384,
+        "color": 7
+      }
+    },
+    {
+      "id": "a9c1793f-de80-525f-8c7b-601f0f2d2869",
+      "name": "Critical Guardrail Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        704,
+        -208
+      ],
+      "parameters": {
+        "content": "### Critical Guardrail\n\nKeep `Verify SKU Stock and Credit SW03` active and verified before enabling production triggers so unverified payloads or duplicate mutations never execute.",
+        "width": 400,
+        "height": 144,
+        "color": 3
+      }
+    },
+    {
       "id": "0568c096-eb57-46fe-a73d-e39dfe80a774",
       "name": "Receive Verified Wholesale Order",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1.3,
       "position": [
-        240,
-        320
+        64,
+        192
       ],
       "parameters": {
         "inputSource": "workflowInputs",
@@ -49,12 +144,12 @@
     },
     {
       "id": "9ec40ba1-2255-4b6c-a854-86fb1ec3995f",
-      "name": "Extract Order Lines (SW02)",
+      "name": "Extract Order Lines SW02",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
-        560,
-        320
+        320,
+        192
       ],
       "parameters": {
         "source": "database",
@@ -135,12 +230,12 @@
     },
     {
       "id": "27686b76-dc89-44fa-bb1f-ef1ded5d017f",
-      "name": "Extraction Succeeded?",
+      "name": "Extraction Succeeded",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        880,
-        320
+        576,
+        192
       ],
       "parameters": {
         "conditions": {
@@ -167,12 +262,12 @@
     },
     {
       "id": "a33e02de-6082-4d77-87f9-6bcbed10484c",
-      "name": "Verify SKU, Stock & Credit (SW03)",
+      "name": "Verify SKU Stock and Credit SW03",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
-        1240,
-        260
+        848,
+        192
       ],
       "parameters": {
         "source": "database",
@@ -257,8 +352,8 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.5,
       "position": [
-        1560,
-        260
+        1104,
+        192
       ],
       "parameters": {
         "mode": "rules",
@@ -323,12 +418,12 @@
     },
     {
       "id": "0f0d4d3d-3e28-4b00-914f-e3b7966f16b2",
-      "name": "Run Draft & Rep HITL (SW04)",
+      "name": "Run Draft and Rep HITL SW04",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
-        1920,
-        260
+        1376,
+        192
       ],
       "parameters": {
         "source": "database",
@@ -463,19 +558,14 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
-        2240,
-        260
+        1632,
+        192
       ],
       "parameters": {
         "operation": "executeQuery",
         "query": "UPDATE order_intake_dedupe SET status = $2, updated_at = NOW() WHERE intake_id = $1 RETURNING intake_id, status;",
         "options": {
-          "queryReplacement": "={{ [$('Receive Verified Wholesale Order').item.json.intake_id, $('Verify SKU, Stock & Credit (SW03)').item.json.route_status || 'PROCESSED'] }}"
-        }
-      },
-      "credentials": {
-        "postgres": {
-          "name": "PostgreSQL Credential"
+          "queryReplacement": "={{ [$('Receive Verified Wholesale Order').item.json.intake_id, $('Verify SKU Stock and Credit SW03').item.json.route_status || 'PROCESSED'] }}"
         }
       },
       "retryOnFail": true,
@@ -488,8 +578,8 @@
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.2,
       "position": [
-        880,
-        680
+        64,
+        656
       ],
       "parameters": {
         "resource": "message",
@@ -502,12 +592,7 @@
       },
       "retryOnFail": true,
       "maxTries": 2,
-      "waitBetweenTries": 3000,
-      "credentials": {
-        "gmailOAuth2": {
-          "name": "Gmail OAuth2 Credential"
-        }
-      }
+      "waitBetweenTries": 3000
     },
     {
       "id": "5908d139-066f-4d7a-9127-5b4ad4398902",
@@ -515,8 +600,8 @@
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
-        1200,
-        680
+        320,
+        656
       ],
       "parameters": {
         "resource": "message",
@@ -533,92 +618,7 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000,
-      "credentials": {
-        "slackApi": {
-          "name": "Slack API Credential"
-        }
-      }
-    },
-    {
-      "id": "823083fe-d218-4b1d-abdf-b99613db692b",
-      "name": "Sticky Note 65d6d40f",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        180,
-        -40
-      ],
-      "parameters": {
-        "content": "# S3-MW00: Unstructured Email & WhatsApp Wholesale Order Orchestrator\nEliminates 12\u201318 hrs/wk of manual order re-keying, stops case-vs-unit errors and overselling, and isolates AP billing emails from shop managers.\n**AI Boundary:** LLM + Whisper extract raw phrases/quantities only; ALL voice notes unconditionally halt for Slack HITL; Code + Postgres own SKU/stock/credit math.",
-        "color": 7,
-        "width": 2260,
-        "height": 140
-      }
-    },
-    {
-      "id": "08155094-37db-4065-91a8-b5e653d3ddd8",
-      "name": "Sticky Note b4af4ada",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        180,
-        150
-      ],
-      "parameters": {
-        "content": "## 1. AI Order Extraction (SW02)\n- Invoked by SW01 after allowlist, 90s debounce & content_hash dedupe\n- Strips billing/credit metadata prior to LLM extraction",
-        "color": 6,
-        "width": 900,
-        "height": 340
-      }
-    },
-    {
-      "id": "42fdec12-3ad6-4f11-90de-b00691ee7583",
-      "name": "Sticky Note 68ba1b81",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        1160,
-        150
-      ],
-      "parameters": {
-        "content": "## 2. Deterministic SKU, Stock & Credit Gate (SW03)\n- Locks stock (SELECT FOR UPDATE), checks credit + ambiguity\n- Routes clean orders vs Voice/Partial-PO/Exception holds",
-        "color": 5,
-        "width": 620,
-        "height": 340
-      }
-    },
-    {
-      "id": "c8e4bfd0-0516-43d8-b8b9-7b9b19904a4c",
-      "name": "Sticky Note 32ab445d",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        1860,
-        150
-      ],
-      "parameters": {
-        "content": "## 3. Draft Invoice (AP Routing) & Audit Sync (SW04)\n- Creates QBO Draft Invoice (AutoSend: false, BillEmail: AP) or Slack HITL\n- Records final intake status in Postgres",
-        "color": 4,
-        "width": 580,
-        "height": 340
-      }
-    },
-    {
-      "id": "13e39630-be9b-4304-8a61-b11c855ee9bd",
-      "name": "Sticky Note cc35dcb6",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        800,
-        560
-      ],
-      "parameters": {
-        "content": "## 4. Manual-Keying Exception Fallback\n- Labels email Needs-Manual-Keying & alerts sales rep on Slack\n- Zero silent order drops on empty/garbled messages",
-        "color": 3,
-        "width": 620,
-        "height": 280
-      }
+      "waitBetweenTries": 5000
     }
   ],
   "connections": {
@@ -626,29 +626,29 @@
       "main": [
         [
           {
-            "node": "Extract Order Lines (SW02)",
+            "node": "Extract Order Lines SW02",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Extract Order Lines (SW02)": {
+    "Extract Order Lines SW02": {
       "main": [
         [
           {
-            "node": "Extraction Succeeded?",
+            "node": "Extraction Succeeded",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Extraction Succeeded?": {
+    "Extraction Succeeded": {
       "main": [
         [
           {
-            "node": "Verify SKU, Stock & Credit (SW03)",
+            "node": "Verify SKU Stock and Credit SW03",
             "type": "main",
             "index": 0
           }
@@ -662,7 +662,7 @@
         ]
       ]
     },
-    "Verify SKU, Stock & Credit (SW03)": {
+    "Verify SKU Stock and Credit SW03": {
       "main": [
         [
           {
@@ -677,28 +677,28 @@
       "main": [
         [
           {
-            "node": "Run Draft & Rep HITL (SW04)",
+            "node": "Run Draft and Rep HITL SW04",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Run Draft & Rep HITL (SW04)",
+            "node": "Run Draft and Rep HITL SW04",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Run Draft & Rep HITL (SW04)",
+            "node": "Run Draft and Rep HITL SW04",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Run Draft & Rep HITL (SW04)": {
+    "Run Draft and Rep HITL SW04": {
       "main": [
         [
           {
@@ -726,5 +726,7 @@
     "availableInMCP": true,
     "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
   },
-  "pinData": {}
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
 }

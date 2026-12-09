@@ -3,13 +3,60 @@
   "active": false,
   "nodes": [
     {
+      "id": "b07c0b01-ea7c-53c8-ab2a-a258479e5c61",
+      "name": "Workflow Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -704,
+        0
+      ],
+      "parameters": {
+        "content": "## S3-SW02: AI Wholesale Order Extractor\n\n### How it works\n\nBuilt for unstructured email, PDF, and WhatsApp wholesale order intake, stock locking, and AP-routed QuickBooks draft invoicing. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Metadata Isolation and AI Extraction (AI Boundary): Strips AP billing emails and credit limits before prompt. Temp 0, 25s timeout, 2 retries; never guesses case vs unit.\n2. Non-Empty Validation and Manual Fallback: Verifies line_items.length > 0. Routes empty/errored extractions cleanly to Needs-Manual-Keying.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision stockist_allowlist, wa_debounce_buffer, order_intake_dedupe, inventory_stock, inventory_reservations, pending_rep_approvals, alert_cooldowns.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2, Slack API, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a clean repeat stockist email, an ambiguous unitless quantity matching case pack size, and a Whisper voice note that must halt for human review.\n\n### Customization\n\n- Adjust the 90-second WhatsApp burst window, 24-hour reservation TTL, or credit-limit threshold in the deterministic PostgreSQL queries and Code engine.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "width": 592,
+        "height": 944
+      }
+    },
+    {
+      "id": "19c3132a-6b70-5d71-8778-afbfc462e1f7",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "content": "## 1. Metadata Isolation and AI Extraction (AI Boundary)\n\nStrips AP billing emails and credit limits before prompt. Temp 0, 25s timeout, 2 retries; never guesses case vs unit.",
+        "width": 800,
+        "height": 608,
+        "color": 7
+      }
+    },
+    {
+      "id": "a8bceb14-d433-5015-a894-0790e39028ba",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        848,
+        0
+      ],
+      "parameters": {
+        "content": "## 2. Non-Empty Validation and Manual Fallback\n\nVerifies line_items.length > 0. Routes empty/errored extractions cleanly to Needs-Manual-Keying.",
+        "width": 480,
+        "height": 608,
+        "color": 7
+      }
+    },
+    {
       "id": "8c8d8920-facd-47b7-b9d0-f1c86f235dda",
       "name": "Receive Sanitized Order Text",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1.3,
       "position": [
-        240,
-        320
+        64,
+        192
       ],
       "parameters": {
         "inputSource": "workflowInputs",
@@ -45,12 +92,12 @@
     },
     {
       "id": "f80c69ad-b78a-4ba3-8c49-5a7db23cc5d7",
-      "name": "Strip Billing & Credit Metadata",
+      "name": "Strip Billing and Credit Metadata",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.5,
       "position": [
-        540,
-        320
+        320,
+        192
       ],
       "parameters": {
         "mode": "manual",
@@ -103,8 +150,8 @@
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "typeVersion": 1.9,
       "position": [
-        900,
-        320
+        576,
+        192
       ],
       "parameters": {
         "promptType": "define",
@@ -130,8 +177,8 @@
       "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
       "typeVersion": 1.3,
       "position": [
-        820,
-        580
+        496,
+        416
       ],
       "parameters": {
         "model": {
@@ -144,11 +191,6 @@
           "timeout": 25000,
           "maxRetries": 2
         }
-      },
-      "credentials": {
-        "openAiApi": {
-          "name": "OpenAI API Credential"
-        }
       }
     },
     {
@@ -157,8 +199,8 @@
       "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
       "typeVersion": 1.3,
       "position": [
-        1060,
-        580
+        656,
+        416
       ],
       "parameters": {
         "schemaType": "manual",
@@ -172,8 +214,8 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.5,
       "position": [
-        1580,
-        480
+        1168,
+        416
       ],
       "parameters": {
         "mode": "manual",
@@ -189,13 +231,13 @@
             {
               "id": "iid2",
               "name": "intake_id",
-              "value": "={{ $('Strip Billing & Credit Metadata').item.json.intake_id }}",
+              "value": "={{ $('Strip Billing and Credit Metadata').item.json.intake_id }}",
               "type": "string"
             },
             {
               "id": "sid2",
               "name": "stockist_id",
-              "value": "={{ $('Strip Billing & Credit Metadata').item.json.stockist_id }}",
+              "value": "={{ $('Strip Billing and Credit Metadata').item.json.stockist_id }}",
               "type": "string"
             },
             {
@@ -216,12 +258,12 @@
     },
     {
       "id": "44ebc0ae-9715-4e37-98e7-3a9f704860be",
-      "name": "Extracted Line Items > 0?",
+      "name": "Extracted Line Items Over 0",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        1260,
-        320
+        912,
+        192
       ],
       "parameters": {
         "conditions": {
@@ -253,8 +295,8 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.5,
       "position": [
-        1580,
-        240
+        1168,
+        192
       ],
       "parameters": {
         "mode": "manual",
@@ -270,25 +312,25 @@
             {
               "id": "iid",
               "name": "intake_id",
-              "value": "={{ $('Strip Billing & Credit Metadata').item.json.intake_id }}",
+              "value": "={{ $('Strip Billing and Credit Metadata').item.json.intake_id }}",
               "type": "string"
             },
             {
               "id": "sid",
               "name": "stockist_id",
-              "value": "={{ $('Strip Billing & Credit Metadata').item.json.stockist_id }}",
+              "value": "={{ $('Strip Billing and Credit Metadata').item.json.stockist_id }}",
               "type": "string"
             },
             {
               "id": "vn",
               "name": "is_voice_note",
-              "value": "={{ $('Strip Billing & Credit Metadata').item.json.is_voice_note }}",
+              "value": "={{ $('Strip Billing and Credit Metadata').item.json.is_voice_note }}",
               "type": "boolean"
             },
             {
               "id": "tu",
               "name": "transcript_url",
-              "value": "={{ $('Strip Billing & Credit Metadata').item.json.transcript_url }}",
+              "value": "={{ $('Strip Billing and Credit Metadata').item.json.transcript_url }}",
               "type": "string"
             },
             {
@@ -306,38 +348,6 @@
           ]
         }
       }
-    },
-    {
-      "id": "65271096-c4ff-4ccd-85d9-51df198c3e8f",
-      "name": "Sticky Note d588c5c0",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        180,
-        140
-      ],
-      "parameters": {
-        "content": "## 1. Metadata Isolation & AI Extraction (AI Boundary)\n- Strips AP billing emails & credit limits before prompt\n- Temp 0, 25s timeout, 2 retries; never guesses case vs unit",
-        "color": 6,
-        "width": 1000,
-        "height": 580
-      }
-    },
-    {
-      "id": "0fcb5bfe-a611-4b6d-82eb-467669df8ec4",
-      "name": "Sticky Note 65467478",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        1220,
-        140
-      ],
-      "parameters": {
-        "content": "## 2. Non-Empty Validation & Manual Fallback\n- Verifies line_items.length > 0\n- Routes empty/errored extractions cleanly to Needs-Manual-Keying",
-        "color": 5,
-        "width": 580,
-        "height": 520
-      }
     }
   ],
   "connections": {
@@ -345,14 +355,14 @@
       "main": [
         [
           {
-            "node": "Strip Billing & Credit Metadata",
+            "node": "Strip Billing and Credit Metadata",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Strip Billing & Credit Metadata": {
+    "Strip Billing and Credit Metadata": {
       "main": [
         [
           {
@@ -367,7 +377,7 @@
       "main": [
         [
           {
-            "node": "Extracted Line Items > 0?",
+            "node": "Extracted Line Items Over 0",
             "type": "main",
             "index": 0
           }
@@ -403,7 +413,7 @@
         ]
       ]
     },
-    "Extracted Line Items > 0?": {
+    "Extracted Line Items Over 0": {
       "main": [
         [
           {
@@ -427,5 +437,7 @@
     "availableInMCP": true,
     "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
   },
-  "pinData": {}
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
 }

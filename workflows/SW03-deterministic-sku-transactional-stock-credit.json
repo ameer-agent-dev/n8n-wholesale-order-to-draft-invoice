@@ -3,13 +3,60 @@
   "active": false,
   "nodes": [
     {
+      "id": "dfe4e0ba-45ae-5cf8-ad6b-53438b182243",
+      "name": "Workflow Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -704,
+        0
+      ],
+      "parameters": {
+        "content": "## S3-SW03: Deterministic SKU, Transactional Stock and Credit Engine\n\n### How it works\n\nBuilt for unstructured email, PDF, and WhatsApp wholesale order intake, stock locking, and AP-routed QuickBooks draft invoicing. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Live Open AR and Transactional Stock Lock: Fetches live QBO/Xero customer open AR balance. Locks inventory_stock rows (SELECT ... FOR UPDATE) + pending drafts.\n2. Deterministic SKU, Ambiguity, Partial-PO and 24h Reservation: Flags case-vs-unit ambiguity, credit overages and forces VOICE_HITL_HOLD. Computes integer-cents tier totals (zero tax math) and writes 24h reservations.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision stockist_allowlist, wa_debounce_buffer, order_intake_dedupe, inventory_stock, inventory_reservations, pending_rep_approvals, alert_cooldowns.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Gmail OAuth2, QuickBooks OAuth2, Slack API, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a clean repeat stockist email, an ambiguous unitless quantity matching case pack size, and a Whisper voice note that must halt for human review.\n\n### Customization\n\n- Adjust the 90-second WhatsApp burst window, 24-hour reservation TTL, or credit-limit threshold in the deterministic PostgreSQL queries and Code engine.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "width": 592,
+        "height": 1008
+      }
+    },
+    {
+      "id": "2af39d79-81de-56b4-bbfd-6e06176a314b",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "content": "## 1. Live Open AR and Transactional Stock Lock\n\nFetches live QBO/Xero customer open AR balance. Locks inventory_stock rows (SELECT ... FOR UPDATE) + pending drafts.",
+        "width": 736,
+        "height": 384,
+        "color": 7
+      }
+    },
+    {
+      "id": "246bbde5-4c28-549b-bbe5-2fb143591715",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        784,
+        0
+      ],
+      "parameters": {
+        "content": "## 2. Deterministic SKU, Ambiguity, Partial-PO and 24h Reservation\n\nFlags case-vs-unit ambiguity, credit overages and forces VOICE_HITL_HOLD. Computes integer-cents tier totals (zero tax math) and writes 24h reservations.",
+        "width": 736,
+        "height": 384,
+        "color": 7
+      }
+    },
+    {
       "id": "1f1c0d25-ac4f-4424-a997-dcb9e78e2f1f",
       "name": "Receive Extracted Order",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1.3,
       "position": [
-        240,
-        320
+        64,
+        192
       ],
       "parameters": {
         "inputSource": "workflowInputs",
@@ -45,12 +92,12 @@
     },
     {
       "id": "4f366bea-3fa5-469d-8d43-31011bf971df",
-      "name": "Fetch QBO/Xero Live Open AR",
+      "name": "Fetch QBO Xero Live Open AR",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        540,
-        320
+        320,
+        192
       ],
       "parameters": {
         "method": "GET",
@@ -66,12 +113,12 @@
     },
     {
       "id": "b6220d46-2a4b-431c-98b7-79ea975f24dc",
-      "name": "Lock Stock & Pending Drafts",
+      "name": "Lock Stock and Pending Drafts",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
-        840,
-        320
+        576,
+        192
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -80,28 +127,23 @@
           "queryReplacement": "={{ [$('Receive Extracted Order').item.json.stockist_id] }}"
         }
       },
-      "credentials": {
-        "postgres": {
-          "name": "PostgreSQL Credential"
-        }
-      },
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000
     },
     {
       "id": "0c2b46cd-b5a7-486f-b38b-71cfee9e59cc",
-      "name": "SKU, Partial-PO & Credit Engine",
+      "name": "SKU Partial-PO and Credit Engine",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1180,
-        320
+        848,
+        192
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
         "language": "javaScript",
-        "jsCode": "const req = $('Receive Extracted Order').first().json || {};\nconst arResp = $('Fetch QBO/Xero Live Open AR').first()?.json || {};\nconst rows = $('Lock Stock & Pending Drafts').all().map((i) => i.json || {}).filter((r) => r.sku_code);\nconst escFormula = (v) => (/^[=+\\-@]/.test(String(v || '')) ? \"'\" + String(v) : String(v || ''));\nconst firstRow = rows[0] || {};\nconst qboOpenArCents = Number(arResp.open_ar_cents ?? Math.round(Number(arResp.QueryResponse?.Customer?.[0]?.Balance || 0) * 100));\nconst pendingDraftsCents = Number(firstRow.pending_drafts_cents ?? req.pending_drafts_cents ?? 0);\nconst creditLimitCents = Number(firstRow.credit_limit_cents ?? req.credit_limit_cents ?? 500000);\nconst apBillingEmail = String(firstRow.ap_billing_email || req.ap_billing_email || 'ap@stockist-sandbox.local');\nconst qboCustomerId = String(firstRow.qbo_customer_id || req.qbo_customer_id || 'QBO-CUST-01');\nconst catalog = rows.length ? rows : (Array.isArray(req.catalog) ? req.catalog : []);\nconst lineItems = Array.isArray(req.line_items) ? req.line_items : [];\nconst allocatedLines = [];\nconst backorderLines = [];\nconst flags = [];\nlet currentOrderCents = 0;\nlet hasAmbiguousUnit = false;\nlet hasUnknownSku = false;\nlet hasBackorder = false;\n\nfor (const item of lineItems) {\n  const phrase = String(item.raw_phrase || '').toLowerCase().trim();\n  const unitRaw = String(item.unit_mentioned || '').toLowerCase().trim();\n  const qtyRaw = Number(item.qty_raw || 0);\n  const sku = catalog.find((s) => {\n    const code = String(s.sku_code || '').toLowerCase();\n    const name = String(s.sku_name || '').toLowerCase();\n    const aliases = Array.isArray(s.aliases_json) ? s.aliases_json.map((a) => String(a).toLowerCase()) : [];\n    return phrase === code || phrase.includes(code) || name.includes(phrase) || phrase.includes(name) || aliases.some((a) => phrase.includes(a) || a.includes(phrase));\n  });\n  if (!sku) {\n    hasUnknownSku = true;\n    flags.push({ code: 'UNKNOWN_SKU', raw_phrase: escFormula(item.raw_phrase) });\n    continue;\n  }\n  const casePackQty = Math.max(1, Number(sku.case_pack_qty || 12));\n  const isCaseWord = /^(case|cases|cs|box|boxes|carton|cartons)$/.test(unitRaw);\n  const isUnitWord = /^(unit|units|ea|each|bag|bags|bottle|bottles|pc|pcs)$/.test(unitRaw);\n  let requestedUnits = qtyRaw;\n  let unitBasis = 'UNITS';\n  if (isCaseWord) {\n    requestedUnits = qtyRaw * casePackQty;\n    unitBasis = 'CASES';\n  } else if (!isUnitWord) {\n    if (qtyRaw === casePackQty || (casePackQty > 1 && qtyRaw > 0 && qtyRaw % casePackQty === 0) || unitRaw === '') {\n      hasAmbiguousUnit = true;\n      flags.push({ code: 'AMBIGUOUS_CASE_VS_UNIT', sku_code: sku.sku_code, qty_raw: qtyRaw, case_pack_qty: casePackQty });\n    }\n  }\n  const netAvail = Math.max(0, Number(sku.net_available_units ?? sku.available_units ?? 0));\n  const allocatedUnits = Math.min(requestedUnits, netAvail);\n  const backorderUnits = Math.max(0, requestedUnits - allocatedUnits);\n  if (backorderUnits > 0) {\n    hasBackorder = true;\n    backorderLines.push({ sku_code: escFormula(sku.sku_code), requested_units: requestedUnits, allocated_units: allocatedUnits, backorder_units: backorderUnits });\n  }\n  const baseUnitCents = Number(sku.unit_price_cents || 0);\n  const discBps = Number(sku.tier_discount_bps || 0);\n  const tierUnitCents = Math.round((baseUnitCents * (10000 - discBps)) / 10000);\n  const lineTotalCents = allocatedUnits * tierUnitCents;\n  currentOrderCents += lineTotalCents;\n  allocatedLines.push({\n    sku_code: escFormula(sku.sku_code),\n    sku_name: escFormula(sku.sku_name),\n    unit_basis: unitBasis,\n    case_pack_qty: casePackQty,\n    requested_units: requestedUnits,\n    allocated_units: allocatedUnits,\n    backorder_units: backorderUnits,\n    tier_unit_cents: tierUnitCents,\n    line_total_cents: lineTotalCents,\n  });\n}\n\nconst projectedExposureCents = qboOpenArCents + pendingDraftsCents + currentOrderCents;\nconst creditExceeded = projectedExposureCents > creditLimitCents;\nif (creditExceeded) {\n  flags.push({ code: 'CREDIT_LIMIT_EXCEEDED', projected_exposure_cents: projectedExposureCents, credit_limit_cents: creditLimitCents });\n}\nconst isVoice = Boolean(req.is_voice_note);\nif (isVoice) {\n  flags.push({ code: 'VOICE_NOTE_MANDATORY_HITL', transcript_url: req.transcript_url || '' });\n}\n\nlet routeStatus = 'AUTO_DRAFT';\nif (isVoice) routeStatus = 'VOICE_HITL_HOLD';\nelse if (hasAmbiguousUnit || hasUnknownSku || creditExceeded) routeStatus = 'EXCEPTION_HOLD';\nelse if (hasBackorder) routeStatus = 'PARTIAL_PO_HOLD';\n\nreturn [{\n  json: {\n    intake_id: escFormula(req.intake_id || 'INTAKE-MOCK'),\n    stockist_id: escFormula(req.stockist_id || 'STK-01'),\n    qbo_customer_id: qboCustomerId,\n    ap_billing_email: apBillingEmail,\n    is_voice_note: isVoice,\n    transcript_url: req.transcript_url || '',\n    delivery_notes: escFormula(req.delivery_notes || ''),\n    route_status: routeStatus,\n    current_order_cents: currentOrderCents,\n    qbo_open_ar_cents: qboOpenArCents,\n    pending_drafts_cents: pendingDraftsCents,\n    projected_exposure_cents: projectedExposureCents,\n    credit_limit_cents: creditLimitCents,\n    credit_exceeded: creditExceeded,\n    allocated_lines: allocatedLines,\n    backorder_lines: backorderLines,\n    flags,\n  },\n}];"
+        "jsCode": "const req = $('Receive Extracted Order').first().json || {};\nconst arResp = $('Fetch QBO Xero Live Open AR').first()?.json || {};\nconst rows = $('Lock Stock and Pending Drafts').all().map((i) => i.json || {}).filter((r) => r.sku_code);\nconst escFormula = (v) => (/^[=+\\-@]/.test(String(v || '')) ? \"'\" + String(v) : String(v || ''));\nconst firstRow = rows[0] || {};\nconst qboOpenArCents = Number(arResp.open_ar_cents ?? Math.round(Number(arResp.QueryResponse?.Customer?.[0]?.Balance || 0) * 100));\nconst pendingDraftsCents = Number(firstRow.pending_drafts_cents ?? req.pending_drafts_cents ?? 0);\nconst creditLimitCents = Number(firstRow.credit_limit_cents ?? req.credit_limit_cents ?? 500000);\nconst apBillingEmail = String(firstRow.ap_billing_email || req.ap_billing_email || 'ap@stockist-sandbox.local');\nconst qboCustomerId = String(firstRow.qbo_customer_id || req.qbo_customer_id || 'QBO-CUST-01');\nconst catalog = rows.length ? rows : (Array.isArray(req.catalog) ? req.catalog : []);\nconst lineItems = Array.isArray(req.line_items) ? req.line_items : [];\nconst allocatedLines = [];\nconst backorderLines = [];\nconst flags = [];\nlet currentOrderCents = 0;\nlet hasAmbiguousUnit = false;\nlet hasUnknownSku = false;\nlet hasBackorder = false;\n\nfor (const item of lineItems) {\n  const phrase = String(item.raw_phrase || '').toLowerCase().trim();\n  const unitRaw = String(item.unit_mentioned || '').toLowerCase().trim();\n  const qtyRaw = Number(item.qty_raw || 0);\n  const sku = catalog.find((s) => {\n    const code = String(s.sku_code || '').toLowerCase();\n    const name = String(s.sku_name || '').toLowerCase();\n    const aliases = Array.isArray(s.aliases_json) ? s.aliases_json.map((a) => String(a).toLowerCase()) : [];\n    return phrase === code || phrase.includes(code) || name.includes(phrase) || phrase.includes(name) || aliases.some((a) => phrase.includes(a) || a.includes(phrase));\n  });\n  if (!sku) {\n    hasUnknownSku = true;\n    flags.push({ code: 'UNKNOWN_SKU', raw_phrase: escFormula(item.raw_phrase) });\n    continue;\n  }\n  const casePackQty = Math.max(1, Number(sku.case_pack_qty || 12));\n  const isCaseWord = /^(case|cases|cs|box|boxes|carton|cartons)$/.test(unitRaw);\n  const isUnitWord = /^(unit|units|ea|each|bag|bags|bottle|bottles|pc|pcs)$/.test(unitRaw);\n  let requestedUnits = qtyRaw;\n  let unitBasis = 'UNITS';\n  if (isCaseWord) {\n    requestedUnits = qtyRaw * casePackQty;\n    unitBasis = 'CASES';\n  } else if (!isUnitWord) {\n    if (qtyRaw === casePackQty || (casePackQty > 1 && qtyRaw > 0 && qtyRaw % casePackQty === 0) || unitRaw === '') {\n      hasAmbiguousUnit = true;\n      flags.push({ code: 'AMBIGUOUS_CASE_VS_UNIT', sku_code: sku.sku_code, qty_raw: qtyRaw, case_pack_qty: casePackQty });\n    }\n  }\n  const netAvail = Math.max(0, Number(sku.net_available_units ?? sku.available_units ?? 0));\n  const allocatedUnits = Math.min(requestedUnits, netAvail);\n  const backorderUnits = Math.max(0, requestedUnits - allocatedUnits);\n  if (backorderUnits > 0) {\n    hasBackorder = true;\n    backorderLines.push({ sku_code: escFormula(sku.sku_code), requested_units: requestedUnits, allocated_units: allocatedUnits, backorder_units: backorderUnits });\n  }\n  const baseUnitCents = Number(sku.unit_price_cents || 0);\n  const discBps = Number(sku.tier_discount_bps || 0);\n  const tierUnitCents = Math.round((baseUnitCents * (10000 - discBps)) / 10000);\n  const lineTotalCents = allocatedUnits * tierUnitCents;\n  currentOrderCents += lineTotalCents;\n  allocatedLines.push({\n    sku_code: escFormula(sku.sku_code),\n    sku_name: escFormula(sku.sku_name),\n    unit_basis: unitBasis,\n    case_pack_qty: casePackQty,\n    requested_units: requestedUnits,\n    allocated_units: allocatedUnits,\n    backorder_units: backorderUnits,\n    tier_unit_cents: tierUnitCents,\n    line_total_cents: lineTotalCents,\n  });\n}\n\nconst projectedExposureCents = qboOpenArCents + pendingDraftsCents + currentOrderCents;\nconst creditExceeded = projectedExposureCents > creditLimitCents;\nif (creditExceeded) {\n  flags.push({ code: 'CREDIT_LIMIT_EXCEEDED', projected_exposure_cents: projectedExposureCents, credit_limit_cents: creditLimitCents });\n}\nconst isVoice = Boolean(req.is_voice_note);\nif (isVoice) {\n  flags.push({ code: 'VOICE_NOTE_MANDATORY_HITL', transcript_url: req.transcript_url || '' });\n}\n\nlet routeStatus = 'AUTO_DRAFT';\nif (isVoice) routeStatus = 'VOICE_HITL_HOLD';\nelse if (hasAmbiguousUnit || hasUnknownSku || creditExceeded) routeStatus = 'EXCEPTION_HOLD';\nelse if (hasBackorder) routeStatus = 'PARTIAL_PO_HOLD';\n\nreturn [{\n  json: {\n    intake_id: escFormula(req.intake_id || 'INTAKE-MOCK'),\n    stockist_id: escFormula(req.stockist_id || 'STK-01'),\n    qbo_customer_id: qboCustomerId,\n    ap_billing_email: apBillingEmail,\n    is_voice_note: isVoice,\n    transcript_url: req.transcript_url || '',\n    delivery_notes: escFormula(req.delivery_notes || ''),\n    route_status: routeStatus,\n    current_order_cents: currentOrderCents,\n    qbo_open_ar_cents: qboOpenArCents,\n    pending_drafts_cents: pendingDraftsCents,\n    projected_exposure_cents: projectedExposureCents,\n    credit_limit_cents: creditLimitCents,\n    credit_exceeded: creditExceeded,\n    allocated_lines: allocatedLines,\n    backorder_lines: backorderLines,\n    flags,\n  },\n}];"
       },
       "notes": "Why Code: Deterministic alias SKU matching, case-vs-unit ambiguity detection, partial-PO allocation (allocated/backorder), integer-cents tier pricing, credit-limit check (open AR + pending drafts + current), formula-injection escaping, and unconditional VOICE_HITL_HOLD for Whisper voice notes."
     },
@@ -111,19 +153,14 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
-        1500,
-        320
+        1104,
+        192
       ],
       "parameters": {
         "operation": "executeQuery",
         "query": "INSERT INTO inventory_reservations (reservation_id, intake_id, sku_code, reserved_units, expires_at, status)\nSELECT $1 || '-' || (elem->>'sku_code'), $1, elem->>'sku_code', (elem->>'allocated_units')::int, NOW() + INTERVAL '24 hours', 'ACTIVE'\nFROM jsonb_array_elements($2::jsonb) AS elem\nWHERE (elem->>'allocated_units')::int > 0\nON CONFLICT (reservation_id) DO NOTHING;",
         "options": {
           "queryReplacement": "={{ [$json.intake_id, JSON.stringify($json.allocated_lines || [])] }}"
-        }
-      },
-      "credentials": {
-        "postgres": {
-          "name": "PostgreSQL Credential"
         }
       },
       "retryOnFail": true,
@@ -136,8 +173,8 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.5,
       "position": [
-        1800,
-        320
+        1360,
+        192
       ],
       "parameters": {
         "mode": "manual",
@@ -147,103 +184,71 @@
             {
               "id": "iid",
               "name": "intake_id",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.intake_id }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.intake_id }}",
               "type": "string"
             },
             {
               "id": "sid",
               "name": "stockist_id",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.stockist_id }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.stockist_id }}",
               "type": "string"
             },
             {
               "id": "qbo",
               "name": "qbo_customer_id",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.qbo_customer_id }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.qbo_customer_id }}",
               "type": "string"
             },
             {
               "id": "ap",
               "name": "ap_billing_email",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.ap_billing_email }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.ap_billing_email }}",
               "type": "string"
             },
             {
               "id": "rs",
               "name": "route_status",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.route_status }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.route_status }}",
               "type": "string"
             },
             {
               "id": "vn",
               "name": "is_voice_note",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.is_voice_note }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.is_voice_note }}",
               "type": "boolean"
             },
             {
               "id": "tu",
               "name": "transcript_url",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.transcript_url }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.transcript_url }}",
               "type": "string"
             },
             {
               "id": "al",
               "name": "allocated_lines",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.allocated_lines }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.allocated_lines }}",
               "type": "array"
             },
             {
               "id": "bl",
               "name": "backorder_lines",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.backorder_lines }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.backorder_lines }}",
               "type": "array"
             },
             {
               "id": "oc",
               "name": "current_order_cents",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.current_order_cents }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.current_order_cents }}",
               "type": "number"
             },
             {
               "id": "fl",
               "name": "flags",
-              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.flags }}",
+              "value": "={{ $('SKU Partial-PO and Credit Engine').item.json.flags }}",
               "type": "array"
             }
           ]
         }
-      }
-    },
-    {
-      "id": "3cdebafb-1cd1-4389-9b27-b91fbc3cd0f5",
-      "name": "Sticky Note 94c1a7b1",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        180,
-        160
-      ],
-      "parameters": {
-        "content": "## 1. Live Open AR & Transactional Stock Lock\n- Fetches live QBO/Xero customer open AR balance\n- Locks inventory_stock rows (SELECT ... FOR UPDATE) + pending drafts",
-        "color": 5,
-        "width": 860,
-        "height": 320
-      }
-    },
-    {
-      "id": "0da88a10-3a42-47d9-ba16-8a53d6a97087",
-      "name": "Sticky Note dd0a86bc",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        1100,
-        160
-      ],
-      "parameters": {
-        "content": "## 2. Deterministic SKU, Ambiguity, Partial-PO & 24h Reservation\n- Flags case-vs-unit ambiguity, credit overages & forces VOICE_HITL_HOLD\n- Computes integer-cents tier totals (zero tax math) & writes 24h reservations",
-        "color": 4,
-        "width": 920,
-        "height": 320
       }
     }
   ],
@@ -252,36 +257,36 @@
       "main": [
         [
           {
-            "node": "Fetch QBO/Xero Live Open AR",
+            "node": "Fetch QBO Xero Live Open AR",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Fetch QBO/Xero Live Open AR": {
+    "Fetch QBO Xero Live Open AR": {
       "main": [
         [
           {
-            "node": "Lock Stock & Pending Drafts",
+            "node": "Lock Stock and Pending Drafts",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Lock Stock & Pending Drafts": {
+    "Lock Stock and Pending Drafts": {
       "main": [
         [
           {
-            "node": "SKU, Partial-PO & Credit Engine",
+            "node": "SKU Partial-PO and Credit Engine",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "SKU, Partial-PO & Credit Engine": {
+    "SKU Partial-PO and Credit Engine": {
       "main": [
         [
           {
@@ -309,5 +314,7 @@
     "availableInMCP": true,
     "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
   },
-  "pinData": {}
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
 }
