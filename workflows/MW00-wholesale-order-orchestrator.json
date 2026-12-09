@@ -1,0 +1,730 @@
+{
+  "name": "S3-MW00: Wholesale Order Orchestrator",
+  "active": false,
+  "nodes": [
+    {
+      "id": "0568c096-eb57-46fe-a73d-e39dfe80a774",
+      "name": "Receive Verified Wholesale Order",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        320
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "intake_id",
+              "type": "string"
+            },
+            {
+              "name": "stockist_id",
+              "type": "string"
+            },
+            {
+              "name": "channel",
+              "type": "string"
+            },
+            {
+              "name": "gmail_message_id",
+              "type": "string"
+            },
+            {
+              "name": "is_voice_note",
+              "type": "boolean"
+            },
+            {
+              "name": "raw_order_text",
+              "type": "string"
+            },
+            {
+              "name": "transcript_url",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "9ec40ba1-2255-4b6c-a854-86fb1ec3995f",
+      "name": "Extract Order Lines (SW02)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        560,
+        320
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S3_SW02_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "intake_id": "={{ $json.intake_id }}",
+            "stockist_id": "={{ $json.stockist_id }}",
+            "channel": "={{ $json.channel }}",
+            "is_voice_note": "={{ Boolean($json.is_voice_note) }}",
+            "raw_order_text": "={{ $json.raw_order_text }}",
+            "transcript_url": "={{ $json.transcript_url || '' }}"
+          },
+          "schema": [
+            {
+              "id": "intake_id",
+              "displayName": "intake_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "stockist_id",
+              "displayName": "stockist_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "channel",
+              "displayName": "channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "is_voice_note",
+              "displayName": "is_voice_note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "boolean"
+            },
+            {
+              "id": "raw_order_text",
+              "displayName": "raw_order_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "transcript_url",
+              "displayName": "transcript_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "27686b76-dc89-44fa-bb1f-ef1ded5d017f",
+      "name": "Extraction Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        880,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ex1",
+              "leftValue": "={{ $json.extraction_status }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "SUCCESS"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a33e02de-6082-4d77-87f9-6bcbed10484c",
+      "name": "Verify SKU, Stock & Credit (SW03)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1240,
+        260
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S3_SW03_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "intake_id": "={{ $json.intake_id }}",
+            "stockist_id": "={{ $json.stockist_id }}",
+            "is_voice_note": "={{ Boolean($json.is_voice_note) }}",
+            "transcript_url": "={{ $json.transcript_url || '' }}",
+            "line_items": "={{ $json.line_items }}",
+            "delivery_notes": "={{ $json.delivery_notes || '' }}"
+          },
+          "schema": [
+            {
+              "id": "intake_id",
+              "displayName": "intake_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "stockist_id",
+              "displayName": "stockist_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "is_voice_note",
+              "displayName": "is_voice_note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "boolean"
+            },
+            {
+              "id": "transcript_url",
+              "displayName": "transcript_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "line_items",
+              "displayName": "line_items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "delivery_notes",
+              "displayName": "delivery_notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a6114ee2-ee0e-4e48-81e0-faadd7b04906",
+      "name": "Route Order Risk Gate",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1560,
+        260
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "AUTO_DRAFT",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ro1",
+                    "leftValue": "={{ $json.route_status }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "AUTO_DRAFT"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "VOICE_OR_HOLD",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ro2",
+                    "leftValue": "={{ ['VOICE_HITL_HOLD', 'PARTIAL_PO_HOLD', 'EXCEPTION_HOLD'].includes($json.route_status) }}",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    },
+                    "rightValue": ""
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Fallback Hold"
+        }
+      }
+    },
+    {
+      "id": "0f0d4d3d-3e28-4b00-914f-e3b7966f16b2",
+      "name": "Run Draft & Rep HITL (SW04)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1920,
+        260
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S3_SW04_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "intake_id": "={{ $json.intake_id }}",
+            "stockist_id": "={{ $json.stockist_id }}",
+            "qbo_customer_id": "={{ $json.qbo_customer_id }}",
+            "ap_billing_email": "={{ $json.ap_billing_email }}",
+            "route_status": "={{ $json.route_status }}",
+            "is_voice_note": "={{ Boolean($json.is_voice_note) }}",
+            "transcript_url": "={{ $json.transcript_url || '' }}",
+            "allocated_lines": "={{ $json.allocated_lines }}",
+            "backorder_lines": "={{ $json.backorder_lines }}",
+            "current_order_cents": "={{ Number($json.current_order_cents || 0) }}",
+            "flags": "={{ $json.flags }}"
+          },
+          "schema": [
+            {
+              "id": "intake_id",
+              "displayName": "intake_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "stockist_id",
+              "displayName": "stockist_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "qbo_customer_id",
+              "displayName": "qbo_customer_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "ap_billing_email",
+              "displayName": "ap_billing_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "route_status",
+              "displayName": "route_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "is_voice_note",
+              "displayName": "is_voice_note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "boolean"
+            },
+            {
+              "id": "transcript_url",
+              "displayName": "transcript_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "allocated_lines",
+              "displayName": "allocated_lines",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "backorder_lines",
+              "displayName": "backorder_lines",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "current_order_cents",
+              "displayName": "current_order_cents",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "flags",
+              "displayName": "flags",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "182bccaa-f900-4dcd-a8b3-984c578a94af",
+      "name": "Record Final Order Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2240,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE order_intake_dedupe SET status = $2, updated_at = NOW() WHERE intake_id = $1 RETURNING intake_id, status;",
+        "options": {
+          "queryReplacement": "={{ [$('Receive Verified Wholesale Order').item.json.intake_id, $('Verify SKU, Stock & Credit (SW03)').item.json.route_status || 'PROCESSED'] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "e23c3fa3-9000-4ea9-8c6f-7968574a5f0d",
+      "name": "Label Needs-Manual-Keying",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        680
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "addLabels",
+        "authentication": "oAuth2",
+        "messageId": "={{ $('Receive Verified Wholesale Order').item.json.gmail_message_id || 'SANDBOX_MSG_ID' }}",
+        "labelIds": [
+          "Needs-Manual-Keying"
+        ]
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "Gmail OAuth2 Credential"
+        }
+      }
+    },
+    {
+      "id": "5908d139-066f-4d7a-9127-5b4ad4398902",
+      "name": "Alert Rep Manual Keying",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.7,
+      "position": [
+        1200,
+        680
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "accessToken",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#wholesale-orders"
+        },
+        "messageType": "text",
+        "text": "=*Needs Manual Keying*: Intake `{{ $('Receive Verified Wholesale Order').item.json.intake_id }}` ({{ $('Receive Verified Wholesale Order').item.json.stockist_id }}) could not be extracted cleanly."
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "slackApi": {
+          "name": "Slack API Credential"
+        }
+      }
+    },
+    {
+      "id": "823083fe-d218-4b1d-abdf-b99613db692b",
+      "name": "Sticky Note 65d6d40f",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -40
+      ],
+      "parameters": {
+        "content": "# S3-MW00: Unstructured Email & WhatsApp Wholesale Order Orchestrator\nEliminates 12\u201318 hrs/wk of manual order re-keying, stops case-vs-unit errors and overselling, and isolates AP billing emails from shop managers.\n**AI Boundary:** LLM + Whisper extract raw phrases/quantities only; ALL voice notes unconditionally halt for Slack HITL; Code + Postgres own SKU/stock/credit math.",
+        "color": 7,
+        "width": 2260,
+        "height": 140
+      }
+    },
+    {
+      "id": "08155094-37db-4065-91a8-b5e653d3ddd8",
+      "name": "Sticky Note b4af4ada",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        150
+      ],
+      "parameters": {
+        "content": "## 1. AI Order Extraction (SW02)\n- Invoked by SW01 after allowlist, 90s debounce & content_hash dedupe\n- Strips billing/credit metadata prior to LLM extraction",
+        "color": 6,
+        "width": 900,
+        "height": 340
+      }
+    },
+    {
+      "id": "42fdec12-3ad6-4f11-90de-b00691ee7583",
+      "name": "Sticky Note 68ba1b81",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1160,
+        150
+      ],
+      "parameters": {
+        "content": "## 2. Deterministic SKU, Stock & Credit Gate (SW03)\n- Locks stock (SELECT FOR UPDATE), checks credit + ambiguity\n- Routes clean orders vs Voice/Partial-PO/Exception holds",
+        "color": 5,
+        "width": 620,
+        "height": 340
+      }
+    },
+    {
+      "id": "c8e4bfd0-0516-43d8-b8b9-7b9b19904a4c",
+      "name": "Sticky Note 32ab445d",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        150
+      ],
+      "parameters": {
+        "content": "## 3. Draft Invoice (AP Routing) & Audit Sync (SW04)\n- Creates QBO Draft Invoice (AutoSend: false, BillEmail: AP) or Slack HITL\n- Records final intake status in Postgres",
+        "color": 4,
+        "width": 580,
+        "height": 340
+      }
+    },
+    {
+      "id": "13e39630-be9b-4304-8a61-b11c855ee9bd",
+      "name": "Sticky Note cc35dcb6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        800,
+        560
+      ],
+      "parameters": {
+        "content": "## 4. Manual-Keying Exception Fallback\n- Labels email Needs-Manual-Keying & alerts sales rep on Slack\n- Zero silent order drops on empty/garbled messages",
+        "color": 3,
+        "width": 620,
+        "height": 280
+      }
+    }
+  ],
+  "connections": {
+    "Receive Verified Wholesale Order": {
+      "main": [
+        [
+          {
+            "node": "Extract Order Lines (SW02)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Order Lines (SW02)": {
+      "main": [
+        [
+          {
+            "node": "Extraction Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraction Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Verify SKU, Stock & Credit (SW03)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label Needs-Manual-Keying",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify SKU, Stock & Credit (SW03)": {
+      "main": [
+        [
+          {
+            "node": "Route Order Risk Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Order Risk Gate": {
+      "main": [
+        [
+          {
+            "node": "Run Draft & Rep HITL (SW04)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run Draft & Rep HITL (SW04)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run Draft & Rep HITL (SW04)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Draft & Rep HITL (SW04)": {
+      "main": [
+        [
+          {
+            "node": "Record Final Order Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Label Needs-Manual-Keying": {
+      "main": [
+        [
+          {
+            "node": "Alert Rep Manual Keying",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
+  },
+  "pinData": {}
+}

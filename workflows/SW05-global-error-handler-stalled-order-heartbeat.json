@@ -1,0 +1,293 @@
+{
+  "name": "S3-SW05: Global Error Handler & Stalled-Order Heartbeat",
+  "active": false,
+  "nodes": [
+    {
+      "id": "e3b4243f-3033-469d-9462-345e6fd7e54b",
+      "name": "Catch Suite 3 Failure",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        260
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "2a68a3d0-07a2-4783-939e-5eb9bae7f708",
+      "name": "Scrub PII & Normalize Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first()?.json || {};\nconst scrub = (s) => String(s || '')\n  .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')\n  .replace(/\\+?\\d[\\d\\s()-]{7,}\\d/g, '[REDACTED_PHONE]')\n  .replace(/(sk-|xoxb-|Bearer\\s+)[A-Za-z0-9._-]+/gi, '[REDACTED_SECRET]');\nconst isError = Boolean(item.execution || item.workflow);\nconst wfName = item.workflow?.name || 'S3-Heartbeat';\nconst errObj = item.execution?.error || item.trigger?.error || {};\nconst errMsg = scrub(errObj.message || (isError ? 'Unhandled Suite 3 error' : 'Weekday 08:30 stalled-order sweep'));\nconst nodeName = errObj.node?.name || (isError ? 'UnknownNode' : 'StalledOrderCheck');\nreturn [{ json: { event_type: isError ? 'error' : 'stalled_check', workflow_name: wfName, node_name: nodeName, error_message: errMsg, fingerprint_seed: wfName + '|' + nodeName + '|' + errMsg.slice(0, 120) } }];"
+      },
+      "notes": "Why Code: Normalizes Error Trigger (execution.error vs trigger.error) and weekday 08:30 stalled-order check, scrubbing emails/phones/tokens before fingerprinting."
+    },
+    {
+      "id": "661d2e23-bc44-4a81-ab3a-3beea1c084ed",
+      "name": "Check Stalled Orders (08:30)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        240,
+        560
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 8 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "eccf68fa-7092-4261-b16d-49eb56ed452d",
+      "name": "Hash Alert Fingerprint",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        860,
+        400
+      ],
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "value": "={{ $json.fingerprint_seed }}",
+        "dataPropertyName": "fingerprint",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "8581a98f-fc5c-408d-8127-f1c39f9c70e9",
+      "name": "Check 60m Cooldown & Stalled >4h",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1180,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH stalled AS (\n  SELECT COUNT(*)::int AS stalled_count FROM pending_rep_approvals\n  WHERE status = 'AWAITING_REP' AND created_at < NOW() - INTERVAL '4 hours'\n),\nupsert_cd AS (\n  INSERT INTO alert_cooldowns (fingerprint, last_alerted_at, occurrence_count, last_error_message)\n  VALUES ($1, NOW(), 1, $2)\n  ON CONFLICT (fingerprint) DO UPDATE\n    SET occurrence_count = alert_cooldowns.occurrence_count + 1,\n        last_error_message = EXCLUDED.last_error_message,\n        last_alerted_at = CASE WHEN alert_cooldowns.last_alerted_at < NOW() - INTERVAL '60 minutes' THEN NOW() ELSE alert_cooldowns.last_alerted_at END\n  RETURNING (xmax = 0 OR last_alerted_at >= NOW() - INTERVAL '5 seconds') AS cooldown_elapsed, occurrence_count\n)\nSELECT u.cooldown_elapsed, u.occurrence_count, s.stalled_count,\n       (($3 = 'error' AND u.cooldown_elapsed) OR ($3 = 'stalled_check' AND s.stalled_count > 0 AND u.cooldown_elapsed)) AS should_alert\nFROM upsert_cd u CROSS JOIN stalled s;",
+        "options": {
+          "queryReplacement": "={{ [$json.fingerprint, $json.error_message, $json.event_type] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "4c9f3733-04e0-4ff4-a5c6-7c5363b52747",
+      "name": "Alert Required? (Silent Healthy)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1480,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "al1",
+              "leftValue": "={{ Boolean($json.should_alert) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "286499ca-e1f4-4b95-ae07-331b3e2bfad4",
+      "name": "Post Alert to Slack Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1800,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/REPLACE/WITH/WEBHOOK",
+        "authentication": "none",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: '[S3 Ops Alert] ' + $('Scrub PII & Normalize Event').item.json.workflow_name + ' :: ' + $('Scrub PII & Normalize Event').item.json.error_message + ' (stalled >4h: ' + $json.stalled_count + ')' }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "83231848-05bc-4f27-a57e-9e9f713b8d64",
+      "name": "Send Fallback Alert Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2120,
+        460
+      ],
+      "parameters": {
+        "fromEmail": "alerts@wholesale-sandbox.local",
+        "toEmail": "ops@wholesale-sandbox.local",
+        "subject": "=[S3 Fallback Alert] {{ $('Scrub PII & Normalize Event').item.json.workflow_name }}",
+        "emailFormat": "text",
+        "text": "=Slack alert failed. Workflow: {{ $('Scrub PII & Normalize Event').item.json.workflow_name }}\nError: {{ $('Scrub PII & Normalize Event').item.json.error_message }}\nStalled >4h: {{ $('Check 60m Cooldown & Stalled >4h').item.json.stalled_count }}"
+      },
+      "credentials": {
+        "smtp": {
+          "name": "SMTP Credential"
+        }
+      }
+    },
+    {
+      "id": "fa37ff93-54b5-40ab-88b9-201348d28501",
+      "name": "Sticky Note 7b858888",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        140
+      ],
+      "parameters": {
+        "content": "## 1. Error Capture & 08:30 Stalled-Order Check\n- Catches Suite 3 failures & checks AWAITING_REP > 4h Mon\u2013Fri\n- Scrubs PII & hashes deterministic SHA-256 fingerprint",
+        "color": 3,
+        "width": 880,
+        "height": 540
+      }
+    },
+    {
+      "id": "17827258-5f34-4730-b1c3-9a0b7d80ec7f",
+      "name": "Sticky Note 8b6e4ce2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        140
+      ],
+      "parameters": {
+        "content": "## 2. 60-Min Cooldown & Dual-Channel Escalation\n- Silent when healthy or within 60-minute cooldown\n- Posts Slack webhook with automatic Mailpit SMTP fallback",
+        "color": 4,
+        "width": 1200,
+        "height": 540
+      }
+    }
+  ],
+  "connections": {
+    "Catch Suite 3 Failure": {
+      "main": [
+        [
+          {
+            "node": "Scrub PII & Normalize Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrub PII & Normalize Event": {
+      "main": [
+        [
+          {
+            "node": "Hash Alert Fingerprint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Stalled Orders (08:30)": {
+      "main": [
+        [
+          {
+            "node": "Scrub PII & Normalize Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hash Alert Fingerprint": {
+      "main": [
+        [
+          {
+            "node": "Check 60m Cooldown & Stalled >4h",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 60m Cooldown & Stalled >4h": {
+      "main": [
+        [
+          {
+            "node": "Alert Required? (Silent Healthy)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Required? (Silent Healthy)": {
+      "main": [
+        [
+          {
+            "node": "Post Alert to Slack Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Alert to Slack Webhook": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Send Fallback Alert Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true
+  },
+  "pinData": {}
+}

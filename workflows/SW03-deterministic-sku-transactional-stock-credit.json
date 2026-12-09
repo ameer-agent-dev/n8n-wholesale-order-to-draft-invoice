@@ -1,0 +1,313 @@
+{
+  "name": "S3-SW03: Deterministic SKU, Transactional Stock & Credit Engine",
+  "active": false,
+  "nodes": [
+    {
+      "id": "1f1c0d25-ac4f-4424-a997-dcb9e78e2f1f",
+      "name": "Receive Extracted Order",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        320
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "intake_id",
+              "type": "string"
+            },
+            {
+              "name": "stockist_id",
+              "type": "string"
+            },
+            {
+              "name": "is_voice_note",
+              "type": "boolean"
+            },
+            {
+              "name": "transcript_url",
+              "type": "string"
+            },
+            {
+              "name": "line_items",
+              "type": "array"
+            },
+            {
+              "name": "delivery_notes",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4f366bea-3fa5-469d-8d43-31011bf971df",
+      "name": "Fetch QBO/Xero Live Open AR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        540,
+        320
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sandbox-quickbooks.api.intuit.com/v3/company/SANDBOX_REALM/query?query=SELECT%20Balance%20FROM%20Customer%20WHERE%20Id=%27' + encodeURIComponent($json.stockist_id || 'CUST-01') + '%27' }}",
+        "authentication": "none",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "b6220d46-2a4b-431c-98b7-79ea975f24dc",
+      "name": "Lock Stock & Pending Drafts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        840,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.sku_code, s.sku_name, s.aliases_json, s.case_pack_qty, s.unit_price_cents, s.tier_discount_bps,\n       GREATEST(0, s.available_units - COALESCE((SELECT SUM(r.reserved_units) FROM inventory_reservations r WHERE r.sku_code = s.sku_code AND r.status = 'ACTIVE' AND r.expires_at > NOW()), 0))::int AS net_available_units,\n       a.ap_billing_email, a.price_tier, a.credit_limit_cents, a.qbo_customer_id,\n       COALESCE((SELECT SUM(p.draft_total_cents) FROM pending_rep_approvals p WHERE p.stockist_id = a.stockist_id AND p.status = 'AWAITING_REP'), 0)::bigint AS pending_drafts_cents\nFROM inventory_stock s\nJOIN stockist_allowlist a ON a.stockist_id = $1\nFOR UPDATE OF s;",
+        "options": {
+          "queryReplacement": "={{ [$('Receive Extracted Order').item.json.stockist_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "0c2b46cd-b5a7-486f-b38b-71cfee9e59cc",
+      "name": "SKU, Partial-PO & Credit Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Receive Extracted Order').first().json || {};\nconst arResp = $('Fetch QBO/Xero Live Open AR').first()?.json || {};\nconst rows = $('Lock Stock & Pending Drafts').all().map((i) => i.json || {}).filter((r) => r.sku_code);\nconst escFormula = (v) => (/^[=+\\-@]/.test(String(v || '')) ? \"'\" + String(v) : String(v || ''));\nconst firstRow = rows[0] || {};\nconst qboOpenArCents = Number(arResp.open_ar_cents ?? Math.round(Number(arResp.QueryResponse?.Customer?.[0]?.Balance || 0) * 100));\nconst pendingDraftsCents = Number(firstRow.pending_drafts_cents ?? req.pending_drafts_cents ?? 0);\nconst creditLimitCents = Number(firstRow.credit_limit_cents ?? req.credit_limit_cents ?? 500000);\nconst apBillingEmail = String(firstRow.ap_billing_email || req.ap_billing_email || 'ap@stockist-sandbox.local');\nconst qboCustomerId = String(firstRow.qbo_customer_id || req.qbo_customer_id || 'QBO-CUST-01');\nconst catalog = rows.length ? rows : (Array.isArray(req.catalog) ? req.catalog : []);\nconst lineItems = Array.isArray(req.line_items) ? req.line_items : [];\nconst allocatedLines = [];\nconst backorderLines = [];\nconst flags = [];\nlet currentOrderCents = 0;\nlet hasAmbiguousUnit = false;\nlet hasUnknownSku = false;\nlet hasBackorder = false;\n\nfor (const item of lineItems) {\n  const phrase = String(item.raw_phrase || '').toLowerCase().trim();\n  const unitRaw = String(item.unit_mentioned || '').toLowerCase().trim();\n  const qtyRaw = Number(item.qty_raw || 0);\n  const sku = catalog.find((s) => {\n    const code = String(s.sku_code || '').toLowerCase();\n    const name = String(s.sku_name || '').toLowerCase();\n    const aliases = Array.isArray(s.aliases_json) ? s.aliases_json.map((a) => String(a).toLowerCase()) : [];\n    return phrase === code || phrase.includes(code) || name.includes(phrase) || phrase.includes(name) || aliases.some((a) => phrase.includes(a) || a.includes(phrase));\n  });\n  if (!sku) {\n    hasUnknownSku = true;\n    flags.push({ code: 'UNKNOWN_SKU', raw_phrase: escFormula(item.raw_phrase) });\n    continue;\n  }\n  const casePackQty = Math.max(1, Number(sku.case_pack_qty || 12));\n  const isCaseWord = /^(case|cases|cs|box|boxes|carton|cartons)$/.test(unitRaw);\n  const isUnitWord = /^(unit|units|ea|each|bag|bags|bottle|bottles|pc|pcs)$/.test(unitRaw);\n  let requestedUnits = qtyRaw;\n  let unitBasis = 'UNITS';\n  if (isCaseWord) {\n    requestedUnits = qtyRaw * casePackQty;\n    unitBasis = 'CASES';\n  } else if (!isUnitWord) {\n    if (qtyRaw === casePackQty || (casePackQty > 1 && qtyRaw > 0 && qtyRaw % casePackQty === 0) || unitRaw === '') {\n      hasAmbiguousUnit = true;\n      flags.push({ code: 'AMBIGUOUS_CASE_VS_UNIT', sku_code: sku.sku_code, qty_raw: qtyRaw, case_pack_qty: casePackQty });\n    }\n  }\n  const netAvail = Math.max(0, Number(sku.net_available_units ?? sku.available_units ?? 0));\n  const allocatedUnits = Math.min(requestedUnits, netAvail);\n  const backorderUnits = Math.max(0, requestedUnits - allocatedUnits);\n  if (backorderUnits > 0) {\n    hasBackorder = true;\n    backorderLines.push({ sku_code: escFormula(sku.sku_code), requested_units: requestedUnits, allocated_units: allocatedUnits, backorder_units: backorderUnits });\n  }\n  const baseUnitCents = Number(sku.unit_price_cents || 0);\n  const discBps = Number(sku.tier_discount_bps || 0);\n  const tierUnitCents = Math.round((baseUnitCents * (10000 - discBps)) / 10000);\n  const lineTotalCents = allocatedUnits * tierUnitCents;\n  currentOrderCents += lineTotalCents;\n  allocatedLines.push({\n    sku_code: escFormula(sku.sku_code),\n    sku_name: escFormula(sku.sku_name),\n    unit_basis: unitBasis,\n    case_pack_qty: casePackQty,\n    requested_units: requestedUnits,\n    allocated_units: allocatedUnits,\n    backorder_units: backorderUnits,\n    tier_unit_cents: tierUnitCents,\n    line_total_cents: lineTotalCents,\n  });\n}\n\nconst projectedExposureCents = qboOpenArCents + pendingDraftsCents + currentOrderCents;\nconst creditExceeded = projectedExposureCents > creditLimitCents;\nif (creditExceeded) {\n  flags.push({ code: 'CREDIT_LIMIT_EXCEEDED', projected_exposure_cents: projectedExposureCents, credit_limit_cents: creditLimitCents });\n}\nconst isVoice = Boolean(req.is_voice_note);\nif (isVoice) {\n  flags.push({ code: 'VOICE_NOTE_MANDATORY_HITL', transcript_url: req.transcript_url || '' });\n}\n\nlet routeStatus = 'AUTO_DRAFT';\nif (isVoice) routeStatus = 'VOICE_HITL_HOLD';\nelse if (hasAmbiguousUnit || hasUnknownSku || creditExceeded) routeStatus = 'EXCEPTION_HOLD';\nelse if (hasBackorder) routeStatus = 'PARTIAL_PO_HOLD';\n\nreturn [{\n  json: {\n    intake_id: escFormula(req.intake_id || 'INTAKE-MOCK'),\n    stockist_id: escFormula(req.stockist_id || 'STK-01'),\n    qbo_customer_id: qboCustomerId,\n    ap_billing_email: apBillingEmail,\n    is_voice_note: isVoice,\n    transcript_url: req.transcript_url || '',\n    delivery_notes: escFormula(req.delivery_notes || ''),\n    route_status: routeStatus,\n    current_order_cents: currentOrderCents,\n    qbo_open_ar_cents: qboOpenArCents,\n    pending_drafts_cents: pendingDraftsCents,\n    projected_exposure_cents: projectedExposureCents,\n    credit_limit_cents: creditLimitCents,\n    credit_exceeded: creditExceeded,\n    allocated_lines: allocatedLines,\n    backorder_lines: backorderLines,\n    flags,\n  },\n}];"
+      },
+      "notes": "Why Code: Deterministic alias SKU matching, case-vs-unit ambiguity detection, partial-PO allocation (allocated/backorder), integer-cents tier pricing, credit-limit check (open AR + pending drafts + current), formula-injection escaping, and unconditional VOICE_HITL_HOLD for Whisper voice notes."
+    },
+    {
+      "id": "e5dbaff1-055f-4ac1-9032-fa34d892d7c3",
+      "name": "Insert 24h Soft Reservations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1500,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO inventory_reservations (reservation_id, intake_id, sku_code, reserved_units, expires_at, status)\nSELECT $1 || '-' || (elem->>'sku_code'), $1, elem->>'sku_code', (elem->>'allocated_units')::int, NOW() + INTERVAL '24 hours', 'ACTIVE'\nFROM jsonb_array_elements($2::jsonb) AS elem\nWHERE (elem->>'allocated_units')::int > 0\nON CONFLICT (reservation_id) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [$json.intake_id, JSON.stringify($json.allocated_lines || [])] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "8cd44440-d62e-4934-ba2b-97d21ba5b89d",
+      "name": "Return Deterministic Allocation",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1800,
+        320
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "iid",
+              "name": "intake_id",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.intake_id }}",
+              "type": "string"
+            },
+            {
+              "id": "sid",
+              "name": "stockist_id",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.stockist_id }}",
+              "type": "string"
+            },
+            {
+              "id": "qbo",
+              "name": "qbo_customer_id",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.qbo_customer_id }}",
+              "type": "string"
+            },
+            {
+              "id": "ap",
+              "name": "ap_billing_email",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.ap_billing_email }}",
+              "type": "string"
+            },
+            {
+              "id": "rs",
+              "name": "route_status",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.route_status }}",
+              "type": "string"
+            },
+            {
+              "id": "vn",
+              "name": "is_voice_note",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.is_voice_note }}",
+              "type": "boolean"
+            },
+            {
+              "id": "tu",
+              "name": "transcript_url",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.transcript_url }}",
+              "type": "string"
+            },
+            {
+              "id": "al",
+              "name": "allocated_lines",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.allocated_lines }}",
+              "type": "array"
+            },
+            {
+              "id": "bl",
+              "name": "backorder_lines",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.backorder_lines }}",
+              "type": "array"
+            },
+            {
+              "id": "oc",
+              "name": "current_order_cents",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.current_order_cents }}",
+              "type": "number"
+            },
+            {
+              "id": "fl",
+              "name": "flags",
+              "value": "={{ $('SKU, Partial-PO & Credit Engine').item.json.flags }}",
+              "type": "array"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "3cdebafb-1cd1-4389-9b27-b91fbc3cd0f5",
+      "name": "Sticky Note 94c1a7b1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        160
+      ],
+      "parameters": {
+        "content": "## 1. Live Open AR & Transactional Stock Lock\n- Fetches live QBO/Xero customer open AR balance\n- Locks inventory_stock rows (SELECT ... FOR UPDATE) + pending drafts",
+        "color": 5,
+        "width": 860,
+        "height": 320
+      }
+    },
+    {
+      "id": "0da88a10-3a42-47d9-ba16-8a53d6a97087",
+      "name": "Sticky Note dd0a86bc",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        160
+      ],
+      "parameters": {
+        "content": "## 2. Deterministic SKU, Ambiguity, Partial-PO & 24h Reservation\n- Flags case-vs-unit ambiguity, credit overages & forces VOICE_HITL_HOLD\n- Computes integer-cents tier totals (zero tax math) & writes 24h reservations",
+        "color": 4,
+        "width": 920,
+        "height": 320
+      }
+    }
+  ],
+  "connections": {
+    "Receive Extracted Order": {
+      "main": [
+        [
+          {
+            "node": "Fetch QBO/Xero Live Open AR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch QBO/Xero Live Open AR": {
+      "main": [
+        [
+          {
+            "node": "Lock Stock & Pending Drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lock Stock & Pending Drafts": {
+      "main": [
+        [
+          {
+            "node": "SKU, Partial-PO & Credit Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SKU, Partial-PO & Credit Engine": {
+      "main": [
+        [
+          {
+            "node": "Insert 24h Soft Reservations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert 24h Soft Reservations": {
+      "main": [
+        [
+          {
+            "node": "Return Deterministic Allocation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
+  },
+  "pinData": {}
+}

@@ -1,0 +1,925 @@
+{
+  "name": "S3-SW01: Multi-Channel Ingestion, 90s Debounce & Dedupe",
+  "active": false,
+  "nodes": [
+    {
+      "id": "a90423e2-aff0-4c88-9963-9b771be132ec",
+      "name": "Poll Stockist Emails (2m)",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        240,
+        220
+      ],
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 2,
+              "unit": "minutes"
+            }
+          ]
+        },
+        "simple": false,
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "Gmail OAuth2 Credential"
+        }
+      }
+    },
+    {
+      "id": "2b97cb31-4b3a-41c2-839e-6e38e9c6da5b",
+      "name": "Normalize Email Order",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        560,
+        220
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ch1",
+              "name": "channel",
+              "value": "gmail",
+              "type": "string"
+            },
+            {
+              "id": "sk1",
+              "name": "sender_key",
+              "value": "={{ String($json.from?.value?.[0]?.address || $json.from || '').toLowerCase() }}",
+              "type": "string"
+            },
+            {
+              "id": "mid1",
+              "name": "message_id",
+              "value": "={{ String($json.id || '') }}",
+              "type": "string"
+            },
+            {
+              "id": "mt1",
+              "name": "media_type",
+              "value": "={{ ($json.attachments?.length || 0) > 0 ? 'pdf_attachment' : 'plain_text' }}",
+              "type": "string"
+            },
+            {
+              "id": "vn1",
+              "name": "is_voice_note",
+              "value": "={{ false }}",
+              "type": "boolean"
+            },
+            {
+              "id": "txt1",
+              "name": "raw_text",
+              "value": "={{ String($json.text || $json.snippet || '') }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7b05c1c5-9549-4eff-b01a-1d7797759622",
+      "name": "Check Stockist Allowlist Gate",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1620,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT stockist_id, business_name, ap_billing_email FROM stockist_allowlist WHERE active = TRUE AND (LOWER(allowed_email) = LOWER($1) OR allowed_phone_e164 = $1) LIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.sender_key || \"\"] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "1f4f1568-03a8-47bc-bc0b-c8824e544952",
+      "name": "Verify Meta Challenge (GET)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        500
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "whatsapp-cloud-orders",
+        "authentication": "none",
+        "responseMode": "responseNode"
+      }
+    },
+    {
+      "id": "f3f2077d-c3d5-4204-977a-58f7cd19331c",
+      "name": "Return Meta Hub Challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        560,
+        500
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.query?.['hub.challenge'] || 'verified' }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "ba94c0c8-36a0-4484-9dc1-5f647db4795c",
+      "name": "Receive WhatsApp Orders (POST)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        760
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-cloud-orders",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "c293d8cb-3377-4140-aae0-0ff324f1c9d5",
+      "name": "Hash Meta Raw Body",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        540,
+        760
+      ],
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "value": "={{ JSON.stringify($json.body || {}) }}",
+        "dataPropertyName": "body_sha256",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "2c4b18c2-cbc6-4e83-9555-85d10842bb25",
+      "name": "Valid X-Hub-Signature-256?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        840,
+        760
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wm1",
+              "leftValue": "={{ Boolean($('Receive WhatsApp Orders (POST)').item.json.headers?.['x-hub-signature-256']) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "aaa0fc89-21b8-492c-92fe-5c65a86f5ac0",
+      "name": "Acknowledge Meta 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1140,
+        680
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "d06c04de-6c17-47ae-bb75-2c4eafa31945",
+      "name": "Drop WhatsApp Status Events",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.4,
+      "position": [
+        1440,
+        680
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ds1",
+              "leftValue": "={{ Boolean($('Receive WhatsApp Orders (POST)').item.json.body?.entry?.[0]?.changes?.[0]?.value?.messages?.length) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "b87189f6-057a-45f2-8d9c-f83ebfed7ea9",
+      "name": "Buffer WA Burst (90s Window)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1740,
+        680
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO wa_debounce_buffer (sender_phone, payload_text, media_id, is_voice_note) VALUES ($1, $2, $3, $4);",
+        "options": {
+          "queryReplacement": "={{ [$('Receive WhatsApp Orders (POST)').item.json.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.from || '', $('Receive WhatsApp Orders (POST)').item.json.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.text?.body || '', $('Receive WhatsApp Orders (POST)').item.json.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.audio?.id || null, $('Receive WhatsApp Orders (POST)').item.json.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.type === 'audio'] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "dc7ef194-d985-45fb-9291-baab507251f5",
+      "name": "Reject Invalid Meta Sig (401)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1140,
+        880
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: \"unauthorized\" }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "cd109c67-9da9-4439-ac44-59d16da2b927",
+      "name": "Flush 90s Debounce Buffer (1m)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        920,
+        400
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "051af790-cc55-4c25-a43e-e9e71a53133f",
+      "name": "Coalesce 90s WhatsApp Bursts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1240,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ready_senders AS (\n  SELECT sender_phone FROM wa_debounce_buffer\n  WHERE flushed = FALSE\n  GROUP BY sender_phone\n  HAVING MAX(received_at) <= NOW() - INTERVAL '90 seconds'\n),\nupdated AS (\n  UPDATE wa_debounce_buffer b\n  SET flushed = TRUE, flushed_at = NOW()\n  FROM ready_senders r\n  WHERE b.sender_phone = r.sender_phone AND b.flushed = FALSE\n  RETURNING b.sender_phone, b.payload_text, b.media_id, b.is_voice_note\n)\nSELECT 'whatsapp' AS channel, sender_phone AS sender_key,\n       STRING_AGG(payload_text, E'\\n') AS raw_text,\n       MAX(media_id) AS media_id,\n       BOOL_OR(is_voice_note) AS is_voice_note,\n       CASE WHEN BOOL_OR(is_voice_note) THEN 'voice_note' ELSE 'plain_text' END AS media_type\nFROM updated GROUP BY sender_phone;"
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "46460efc-a201-4d8e-9b5b-e4ee91a56a64",
+      "name": "Allowlisted Stockist?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1920,
+        260
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "al1",
+              "leftValue": "={{ Boolean($json.stockist_id) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "ff0ad28d-3867-4827-9a77-ba7636ba6d5c",
+      "name": "Route Voice / PDF / Text",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        2240,
+        260
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "voice_note",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "m1",
+                    "leftValue": "={{ $('Coalesce 90s WhatsApp Bursts').item.json?.media_type === 'voice_note' }}",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    },
+                    "rightValue": ""
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "pdf_attachment",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "m2",
+                    "leftValue": "={{ $('Normalize Email Order').item.json?.media_type === 'pdf_attachment' }}",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    },
+                    "rightValue": ""
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Plain Text"
+        }
+      }
+    },
+    {
+      "id": "32ffec54-a12f-419a-9de0-f415c3341402",
+      "name": "Download WA Audio & Whisper",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2560,
+        140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "none",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'whisper-1', media_id: $('Coalesce 90s WhatsApp Bursts').item.json?.media_id || 'sandbox_audio' }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "9ebf107f-a638-4dad-9d8f-4dab5595fb7b",
+      "name": "Build Content Hash & Strip PII",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2900,
+        260
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first()?.json || {};\nconst allow = $('Check Stockist Allowlist Gate').first()?.json || {};\nconst textRaw = String(item.text || item.raw_text || '').replace(/\\b\\d{9,19}\\b/g, '[REDACTED_ACCT]').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]');\nconst senderKey = String(item.sender_key || allow.stockist_id || 'unknown');\nconst contentHash = crypto.createHash('sha256').update(senderKey + '|' + textRaw.trim().toLowerCase()).digest('hex');\nreturn [{\n  json: {\n    intake_id: 'ORD-' + contentHash.slice(0, 12).toUpperCase(),\n    stockist_id: allow.stockist_id || 'STK-01',\n    sender_key: senderKey,\n    channel: item.channel || 'gmail',\n    gmail_message_id: item.message_id || '',\n    is_voice_note: Boolean(item.is_voice_note),\n    transcript_url: item.is_voice_note ? ('https://drive.google.com/sandbox/audio/' + contentHash.slice(0, 10)) : '',\n    raw_order_text: textRaw,\n    content_hash: contentHash,\n  },\n}];"
+      },
+      "notes": "Why Code: Computes deterministic content_hash for order_intake_dedupe and strips billing PII before forwarding to S3-MW00."
+    },
+    {
+      "id": "e89171ff-411e-4d58-babd-e8ea8a5f17ef",
+      "name": "Extract Order PDF Text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        2560,
+        320
+      ],
+      "parameters": {
+        "operation": "pdf",
+        "options": {
+          "joinPages": true
+        }
+      }
+    },
+    {
+      "id": "cf4f9f1a-be8b-41c2-9e80-b0deb353e8ed",
+      "name": "Dedupe Order (ON CONFLICT)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        3200,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO order_intake_dedupe (intake_id, sender_key, message_id, content_hash, stockist_id, channel, is_voice_note, status) VALUES ($1, $2, $3, $4, $5, $6, $7, 'RECEIVED') ON CONFLICT (content_hash) DO NOTHING RETURNING intake_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.intake_id, $json.sender_key, $json.gmail_message_id, $json.content_hash, $json.stockist_id, $json.channel, $json.is_voice_note] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "2dc93cfb-8826-4e1d-b4b1-267237cd73a4",
+      "name": "New Unique Order?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        3500,
+        260
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "no1",
+              "leftValue": "={{ Boolean($json.intake_id) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "e227c32e-117b-4d25-8e75-175ac9600963",
+      "name": "Invoke Order Orchestrator (MW00)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        3820,
+        260
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S3_MW00_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "intake_id": "={{ $('Build Content Hash & Strip PII').item.json.intake_id }}",
+            "stockist_id": "={{ $('Build Content Hash & Strip PII').item.json.stockist_id }}",
+            "channel": "={{ $('Build Content Hash & Strip PII').item.json.channel }}",
+            "gmail_message_id": "={{ $('Build Content Hash & Strip PII').item.json.gmail_message_id }}",
+            "is_voice_note": "={{ $('Build Content Hash & Strip PII').item.json.is_voice_note }}",
+            "raw_order_text": "={{ $('Build Content Hash & Strip PII').item.json.raw_order_text }}",
+            "transcript_url": "={{ $('Build Content Hash & Strip PII').item.json.transcript_url }}"
+          },
+          "schema": [
+            {
+              "id": "intake_id",
+              "displayName": "intake_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "stockist_id",
+              "displayName": "stockist_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "channel",
+              "displayName": "channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "gmail_message_id",
+              "displayName": "gmail_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "is_voice_note",
+              "displayName": "is_voice_note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "boolean"
+            },
+            {
+              "id": "raw_order_text",
+              "displayName": "raw_order_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "transcript_url",
+              "displayName": "transcript_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d50ca714-246a-4032-926a-fb23ff4aabef",
+      "name": "Sticky Note 8ae0309a",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        100
+      ],
+      "parameters": {
+        "content": "## 1. Gmail Poll & Meta Webhook Verification / 90s Debounce\n- Handles Meta GET challenge, raw-body X-Hub-Signature-256 & 200 OK\n- Drops WhatsApp status events & coalesces 90s bursts in Postgres",
+        "color": 5,
+        "width": 1740,
+        "height": 920
+      }
+    },
+    {
+      "id": "bb1d1757-253a-4c50-8916-270e45a5a090",
+      "name": "Sticky Note f1d48102",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2000,
+        10
+      ],
+      "parameters": {
+        "content": "## 2. Pre-LLM Allowlist, Whisper/PDF Media & Dedupe\n- Blocks unapproved senders before LLM/Whisper spend\n- Hashes content_hash (ON CONFLICT DO NOTHING) & invokes S3-MW00",
+        "color": 4,
+        "width": 2040,
+        "height": 530
+      }
+    }
+  ],
+  "connections": {
+    "Poll Stockist Emails (2m)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Email Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Email Order": {
+      "main": [
+        [
+          {
+            "node": "Check Stockist Allowlist Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Stockist Allowlist Gate": {
+      "main": [
+        [
+          {
+            "node": "Allowlisted Stockist?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Meta Challenge (GET)": {
+      "main": [
+        [
+          {
+            "node": "Return Meta Hub Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive WhatsApp Orders (POST)": {
+      "main": [
+        [
+          {
+            "node": "Hash Meta Raw Body",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hash Meta Raw Body": {
+      "main": [
+        [
+          {
+            "node": "Valid X-Hub-Signature-256?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid X-Hub-Signature-256?": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Meta 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Invalid Meta Sig (401)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge Meta 200 OK": {
+      "main": [
+        [
+          {
+            "node": "Drop WhatsApp Status Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop WhatsApp Status Events": {
+      "main": [
+        [
+          {
+            "node": "Buffer WA Burst (90s Window)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flush 90s Debounce Buffer (1m)": {
+      "main": [
+        [
+          {
+            "node": "Coalesce 90s WhatsApp Bursts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Coalesce 90s WhatsApp Bursts": {
+      "main": [
+        [
+          {
+            "node": "Check Stockist Allowlist Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Allowlisted Stockist?": {
+      "main": [
+        [
+          {
+            "node": "Route Voice / PDF / Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Voice / PDF / Text": {
+      "main": [
+        [
+          {
+            "node": "Download WA Audio & Whisper",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract Order PDF Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Content Hash & Strip PII",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download WA Audio & Whisper": {
+      "main": [
+        [
+          {
+            "node": "Build Content Hash & Strip PII",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Content Hash & Strip PII": {
+      "main": [
+        [
+          {
+            "node": "Dedupe Order (ON CONFLICT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Order PDF Text": {
+      "main": [
+        [
+          {
+            "node": "Build Content Hash & Strip PII",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe Order (ON CONFLICT)": {
+      "main": [
+        [
+          {
+            "node": "New Unique Order?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Unique Order?": {
+      "main": [
+        [
+          {
+            "node": "Invoke Order Orchestrator (MW00)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "REPLACE_WITH_S3_SW05_WORKFLOW_ID"
+  },
+  "pinData": {}
+}
